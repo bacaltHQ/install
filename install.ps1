@@ -409,7 +409,7 @@
   }
 
   # True when the Microsoft Visual C++ runtime (2015 to 2022, x64) is installed.
-  # rtk.exe needs it, and a fresh Windows doesn't have it. The registry key is
+  # rtk and markitdown need it, and a fresh Windows doesn't have it. The registry key is
   # the check Microsoft documents for the redistributable.
   function Test-VcRuntime {
     foreach ($key in @('HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64',
@@ -422,12 +422,12 @@
 
   # Installs the Visual C++ runtime if it's missing. It needs admin rights, so
   # Windows asks once. If the person says no, setup goes on and the tools check
-  # reports that rtk can't run. Only setup calls this, never the hourly task.
+  # reports that rtk and markitdown can't run. Only setup calls this, never the hourly task.
   function Install-VcRuntime {
     if ($ArchiveDir -or $env:BACALT_SKIP_TOOLS -or (Test-VcRuntime)) { return }
     Write-Host ''
-    Write-Host 'One of the tools, rtk, needs the Microsoft Visual C++ runtime, which this PC'
-    Write-Host "doesn't have yet. Windows asks for permission to install it: click Yes."
+    Write-Host 'Two of the tools, rtk and markitdown, need the Microsoft Visual C++ runtime,'
+    Write-Host "which this PC doesn't have yet. Windows asks for permission to install it: click Yes."
     $tmp = New-TempDir '.vcredist.'
     try {
       $exe = Join-Path $tmp 'vc_redist.x64.exe'
@@ -444,7 +444,7 @@
     } catch {
       $reason = $_.Exception.Message
       if ($_.Exception -is [ComponentModel.Win32Exception] -and $_.Exception.NativeErrorCode -eq 1223) { $reason = 'permission was declined' }
-      Write-Host "WARNING: couldn't install the Microsoft Visual C++ runtime ($reason), so rtk stays off. Everything else works. To try again, run the install command again." -ForegroundColor Yellow
+      Write-Host "WARNING: couldn't install the Microsoft Visual C++ runtime ($reason), so rtk and markitdown stay off. Everything else works. To try again, run the install command again." -ForegroundColor Yellow
     } finally {
       Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
     }
