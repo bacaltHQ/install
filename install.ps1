@@ -728,7 +728,7 @@
     if (-not $scripts) { return }
     $t3 = Get-T3State
     $savedT3 = ([string](Get-Content -LiteralPath $FsT3File -Raw -ErrorAction SilentlyContinue)).Trim()
-    if ($scripts -eq ([string](Get-Content -LiteralPath $FsScriptsFile -Raw)).Trim() -and $t3 -eq $savedT3) { return }
+    if ($scripts -eq ([string](Get-Content -LiteralPath $FsScriptsFile -Raw)).Trim() -and $t3 -ceq $savedT3) { return }
     if ((Get-FsSettings) -ne 0) { return }
     $tag = ($scripts.TrimEnd('/') -split '/')[-2]
     if (Invoke-FairShare $scripts '-NoInstall') {
