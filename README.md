@@ -1,16 +1,80 @@
-# Install the BacAlt skills and tools
+# Set up a computer for BacAlt
+
+Two steps get a computer ready for BacAlt work. First, connect it to the BacAlt network, so it can reach BacAlt's shared machines. Second, install the BacAlt skills and tools for T3 Code.
+
+## Step 1: connect to the BacAlt network
+
+The BacAlt network is a private Tailscale network with its own login server, `https://hs.bacalt.ai`. One command points the Tailscale app at that server, starts Tailscale and signs you in. It prints each step in the window as it goes, so you can see where it is. You sign in with your bacalt.bio Google account.
+
+### Connect a Mac
+
+1. Open Terminal: press Command and Space, type Terminal and press Return.
+2. Paste this line and press Return:
+
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
+   ```
+
+3. If Tailscale isn't installed, your browser opens its download page. Install either version. Terminal waits until it's installed.
+4. If Tailscale asks you to allow a VPN configuration or a system extension, click Allow.
+5. Your browser opens a Google sign-in page. Sign in with your bacalt.bio account.
+6. Terminal says "Done" and shows your computer's name and address on the BacAlt network.
+
+### Connect a Windows PC
+
+1. Open PowerShell: press the Windows key, type PowerShell and press Enter.
+2. Paste this line and press Enter:
+
+   ```powershell
+   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.ps1 | iex
+   ```
+
+3. If Tailscale isn't installed, your browser opens its download page. Install it. PowerShell waits until it's installed.
+4. Windows asks "Do you want to allow this app to make changes to your device?" Click Yes. It's for the one setting that tells Tailscale where to sign in.
+5. Your browser opens a Google sign-in page. Sign in with your bacalt.bio account.
+6. PowerShell says "Done" and shows your computer's name and address on the BacAlt network.
+
+To set up a Windows PC without PowerShell, send the person the [tailscale-windows-setup](tailscale-windows-setup) folder as a zip. Its `README.txt` walks them through three steps: install Tailscale, double-click `Setup-Tailscale-Server.reg`, then log in from the Tailscale icon.
+
+### Connect a Linux computer
+
+Install Tailscale first with `curl -fsSL https://tailscale.com/install.sh | sh`. Then paste the Mac command into a terminal. It asks for your password to sign in. If no browser opens, open the link it prints.
+
+### If you already use Tailscale
+
+If Tailscale is signed in to another network, the command adds the BacAlt network as a second account and switches to it. Your other account stays in the Tailscale menu, and you can switch back there.
+
+### Go back to Tailscale's own server
+
+This removes the login server setting. Your BacAlt account stays in the Tailscale menu until you log out of it there.
+
+On a Mac:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
+```
+
+On Windows, in PowerShell, or double-click `Reset-Tailscale-Server.reg` from the zip:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.ps1))) reset
+```
+
+On Linux, run `sudo tailscale logout`.
+
+## Step 2: install the BacAlt skills and tools
 
 Skills teach the AI agents in T3 Code how BacAlt does certain tasks. Tools help the agents work with less noise, for example by reading Word and PDF files as short text, searching PubMed and keeping long command output out of the chat. One command installs both for Claude Code and Codex. After that, your computer downloads new and changed skills and tools every hour without asking.
 
 You don't need admin rights, git or anything else installed first.
 
-## Before you start
+### Before you start
 
 1. Make sure you have a GitHub account. If you don't, create one at [github.com/signup](https://github.com/signup).
 2. Send your GitHub username to a bacaltHQ admin and ask for access to the BacAlt skills.
 3. Accept the invitation. It arrives by email, and it's also at [github.com/orgs/bacaltHQ/invitation](https://github.com/orgs/bacaltHQ/invitation).
 
-## Install on a Mac
+### Install on a Mac
 
 1. Open Terminal: press Command and Space, type Terminal and press Return.
 2. Paste this line and press Return:
@@ -22,11 +86,11 @@ You don't need admin rights, git or anything else installed first.
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Command and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
 4. Terminal says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
 
-## Install on Linux
+### Install on Linux
 
 Paste the Mac command into a terminal. If no browser opens, open [github.com/login/device](https://github.com/login/device) on any device and type the code the terminal shows.
 
-## Install on Windows
+### Install on Windows
 
 1. Open PowerShell: press the Windows key, type PowerShell and press Enter.
 2. Paste this line and press Enter:
@@ -38,17 +102,17 @@ Paste the Mac command into a terminal. If no browser opens, open [github.com/log
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Ctrl and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
 4. PowerShell says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
 
-## Or let T3 Code do it
+## Or let T3 Code do both steps
 
 Paste this into a new T3 Code thread:
 
-> Install the BacAlt skills on this computer by running the install command for my operating system from https://github.com/bacaltHQ/install. When it shows a GitHub code, tell me the code.
+> Connect this computer to the BacAlt network, then install the BacAlt skills, by running the commands for my operating system from https://github.com/bacaltHQ/install. When it shows a GitHub code, tell me the code. When I need to sign in or click something, tell me what to do.
 
 ## Updates
 
 Every hour, and each time you sign in to your computer, it downloads any skill or tool that was added or changed and removes any that were taken out. A changed skill shows up in T3 Code from the next new thread on.
 
-## What the command sets up
+## What the skills command sets up
 
 - A `.bacalt` folder in your home folder. It holds the skills and tools, a copy of the installer and the `bacalt` command. It also holds the GitHub CLI and Node.js, but only if your computer didn't have them already.
 - A link to each skill in `.claude/skills` and `.agents/skills`, where T3 Code's agents look for skills. If you already have a skill with the same name, yours stays and the BacAlt one isn't linked there.
@@ -69,6 +133,8 @@ To fix what it finds, run `bacalt repair`. To download the latest version right 
 If that doesn't help, run the install command again. It repairs a broken install and signs you in again when needed, and it's safe to run as many times as you like.
 
 If it says your GitHub account can't open bacaltHQ/tooling, accept the invitation from "Before you start", or ask a bacaltHQ admin to add your account.
+
+If the network step fails, the window says why and what to do. Running the command again is safe. If Tailscale says it's connected but you can't reach a BacAlt machine, check that the Tailscale menu shows your bacalt.bio account as the active one.
 
 If you're still stuck, send these files to the person who set this up:
 
@@ -108,4 +174,7 @@ Every machine downloads `install.sh` or `install.ps1` from `main` every hour and
 - Run `test/test.sh` before you push a change to `install.sh`. `GH_TOKEN=$(gh auth token) test/test.sh real` also does the real downloads into a throwaway home folder.
 - You can't run `test/test.ps1` on a Mac, so wait for the Windows job before you merge a change to `install.ps1`.
 - Keep `install.ps1` ASCII only, because Windows PowerShell 5.1 reads files without a byte order mark as ANSI. It must never call `exit` when piped into `iex`, because that would close the user's PowerShell window.
+- `tailscale.sh` and `tailscale.ps1` connect a computer to the BacAlt network. On a Mac and Windows they set Tailscale's `LoginURL` system policy, the same setting an MDM profile sets, then run `tailscale login --login-server`. The `.reg` files in `tailscale-windows-setup` set and remove the same Windows value. To move to another login server, change `https://hs.bacalt.ai` in both scripts, both test files and `Setup-Tailscale-Server.reg`.
+- `test/tailscale.sh` runs against a fake Tailscale in a throwaway folder, so it's safe on your own Mac. `test/tailscale.ps1` writes the real policy to the registry, so it runs only on CI.
+- Keep the files in `tailscale-windows-setup` ASCII with CRLF line endings. `.gitattributes` stores them byte for byte, and `test/tailscale.sh` checks them.
 - Keep the last line of `install.sh` as `main "$@"; exit $?`. Bash reads a script while it runs it, and that line stops bash from reading past it, both from a curl pipe and after an update rewrites the file.

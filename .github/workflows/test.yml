@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Lint the bash scripts
-        run: shellcheck install.sh test/test.sh
+        run: shellcheck install.sh test/test.sh tailscale.sh test/tailscale.sh
 
   mac:
     runs-on: macos-latest
@@ -22,6 +22,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BACALT_REPO: ${{ github.repository }}
+      - name: Test tailscale.sh against a fake Tailscale
+        run: test/tailscale.sh
 
   linux:
     runs-on: ubuntu-latest
@@ -32,6 +34,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BACALT_REPO: ${{ github.repository }}
+      - name: Test tailscale.sh against a fake Tailscale
+        run: test/tailscale.sh
 
   windows:
     runs-on: windows-latest
@@ -43,3 +47,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BACALT_REPO: ${{ github.repository }}
+      - name: Test tailscale.ps1 and the .reg files in Windows PowerShell 5.1
+        shell: powershell
+        run: .\test\tailscale.ps1

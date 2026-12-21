@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Windows Registry Editor and Notepad want CRLF, so git keeps these bytes as they are.
+tailscale-windows-setup/* -text
