@@ -12,10 +12,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 TMP="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$TMP"' EXIT
+PROXY_PID=""
+trap '[ -z "$PROXY_PID" ] || kill "$PROXY_PID" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 export HOME="$TMP/home"
 export BACALT_NO_SCHEDULE=1
+# Only the team proxy tests below run Fair Share, against a fake proxy.
+export BACALT_SKIP_FAIRSHARE=1
 export BACALT_INSTALLER_URL="file://$ROOT/install.sh"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
 ARCHIVES="$TMP/archives"
@@ -45,6 +48,7 @@ points_to() { [ "$(readlink "$1" 2>/dev/null)" = "$2" ]; }
 not_there() { [ ! -e "$1" ] && [ ! -L "$1" ]; }
 equals() { [ "$1" = "$2" ]; }
 logged() { grep -q -- "$1" "$TOOLS_LOG" 2>/dev/null; }
+not_logged() { ! logged "$1"; }
 
 # Makes the fake GitHub serve commit $1 holding the skills named after it, and
 # a fake tool layer that records each call in ~/fake-tools.log.
@@ -64,6 +68,11 @@ import os from "node:os";
 import path from "node:path";
 const line = `${process.argv[2]} installer=${process.env.BACALT_INSTALLER} node=${process.env.BACALT_NODE} version=${process.version}\n`;
 fs.appendFileSync(path.join(os.homedir(), "fake-tools.log"), line);
+if (process.env.FAKE_TOOLS_RTK && process.argv[2] === "update") {
+  const bin = path.join(os.homedir(), ".bacalt", "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "rtk"), "#!/bin/sh\n", { mode: 0o755 });
+}
 process.exit(process.env.FAKE_TOOLS_FAIL ? 1 : 0);
 EOF
   printf '{\n  "version": "%s",\n  "minimum": "%s"\n}\n' "$NODE_PIN" "${NODE_MINIMUM:-0.0.1}" >"$top/tools/node.json"
@@ -168,6 +177,92 @@ check "uninstall keeps the user's own skill" equals "$(cat "$HOME/.claude/skills
 check "uninstall removes ~/.bacalt" not_there "$BASE"
 check "uninstall removes the hourly job" not_there "$JOB_FILE"
 check "uninstall removes the hourly timer" not_there "${JOB_FILE%.service}.timer"
+
+echo "== the BacAlt team proxy"
+export HOME="$TMP/fshome"
+BASE="$HOME/.bacalt"
+SELF="$BASE/install.sh"
+TOOLS_LOG="$HOME/fake-tools.log"
+mkdir -p "$HOME" "$TMP/proxy" "$TMP/fairshare"
+FS_V13="https://raw.githubusercontent.com/isinghmitesh/cli-proxy-plugins/fairshare-v0.13.0/fairshare/"
+FS_V14="https://raw.githubusercontent.com/isinghmitesh/cli-proxy-plugins/fairshare-v0.14.0/fairshare/"
+echo "$FS_V13" >"$TMP/proxy/scripts"
+node "$ROOT/test/fake-proxy.mjs" "$TMP/proxy" &
+PROXY_PID=$!
+for _ in $(seq 100); do [ -s "$TMP/proxy/port" ] && break; sleep 0.1; done
+PORT="$(cat "$TMP/proxy/port")"
+# Fair Share's setup.sh, faked: it records how it ran and saves the key, as the
+# real one does.
+cat >"$TMP/fairshare/setup.sh" <<'FAKE'
+#!/bin/sh
+printf 'fairshare args=%s url=%s key=%s model=%s models=%s rtk=%s\n' "$*" "$FAIRSHARE_URL" "$FAIRSHARE_KEY" "$FAIRSHARE_AGY_MODEL" "$FAIRSHARE_AGY_MODELS" "$(command -v rtk || true)" >>"$HOME/fake-tools.log"
+[ -z "${FAKE_FS_FAIL:-}" ] || { echo "fairshare setup: failed on purpose" >&2; exit 1; }
+case "${1:-}" in
+  --undo) rm -rf "$HOME/.config/fairshare" ;;
+  *) mkdir -p "$HOME/.config/fairshare" && printf '%s' "$FAIRSHARE_KEY" >"$HOME/.config/fairshare/key" && echo "base=$FAIRSHARE_URL" >"$HOME/.config/fairshare/setup-state" ;;
+esac
+FAKE
+FS=(env -u BACALT_SKIP_FAIRSHARE FAIRSHARE_URL="http://127.0.0.1:$PORT" BACALT_FAIRSHARE_SCRIPTS="file://$TMP/fairshare/")
+make_archive ffff alpha
+
+"${FS[@]}" bash "$ROOT/install.sh" >"$TMP/fs-nokey.log" 2>&1
+check "setup without a team key says so" grep -q "there's no team key" "$TMP/fs-nokey.log"
+check "setup without a team key still installs the skills" points_to "$HOME/.claude/skills/alpha" "$BASE/tooling/skills/alpha"
+check "setup without a team key doesn't run Fair Share" not_logged "^fairshare"
+
+FAIRSHARE_KEY=sk-team-bad "${FS[@]}" bash "$SELF" setup >"$TMP/fs-bad.log" 2>&1
+check "setup says when the proxy refuses the key" grep -q "didn't accept that team key" "$TMP/fs-bad.log"
+check "setup with a refused key still finishes" grep -q "Done\." "$TMP/fs-bad.log"
+check "setup with a refused key doesn't run Fair Share" not_logged "^fairshare"
+
+: >"$TOOLS_LOG"
+FAIRSHARE_KEY=sk-team-good FAKE_TOOLS_RTK=1 "${FS[@]}" bash "$SELF" setup >"$TMP/fs.log" 2>&1
+check "setup runs Fair Share before the tools" equals "$(head -n 2 "$TOOLS_LOG" | cut -d' ' -f1 | tr '\n' ' ')" "fairshare update "
+check "Fair Share gets the key and the proxy's public address" logged "^fairshare args= url=http://127.0.0.1:$PORT key=sk-team-good "
+check "Fair Share gets the agy models" logged "model=Gemini 4 Hydrogen (High) models=claude-opus-5-5 gpt-6.1-sol "
+# install.sh puts these folders on PATH, so a computer with rtk in one of
+# them needs no second run.
+if PATH="/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin:$PATH" command -v rtk >/dev/null 2>&1; then
+  check "Fair Share runs once when rtk is already installed" equals "$(grep -c '^fairshare' "$TOOLS_LOG")" 1
+else
+  check "Fair Share runs again without installing, once rtk is there" logged "^fairshare args=--no-install .* rtk=$BASE/bin/rtk\$"
+fi
+check "setup records the Fair Share version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V13"
+check "setup leaves no temporary Fair Share files" not_there "$(find "$BASE" -maxdepth 1 -name '.fairshare.*' | head -n 1)"
+
+: >"$TOOLS_LOG"
+"${FS[@]}" bash "$SELF" setup >"$TMP/fs-again.log" 2>&1
+check "setup again uses the saved key" logged "^fairshare args= url=.* key=sk-team-good "
+check "setup again runs Fair Share once" equals "$(grep -c '^fairshare' "$TOOLS_LOG")" 1
+
+: >"$TOOLS_LOG"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-update.log" 2>&1
+check "the hourly update leaves Fair Share alone while its version stays" not_logged "^fairshare"
+
+echo "$FS_V14" >"$TMP/proxy/scripts"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-moved.log" 2>&1
+check "the hourly update reruns Fair Share for a new version, installing nothing" logged "^fairshare args=--no-install url=http://127.0.0.1:$PORT key=sk-team-good "
+check "the hourly update records the new version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
+check "the hourly update says so" grep -q "Updated the BacAlt team proxy setup to fairshare-v0.14.0" "$TMP/fs-moved.log"
+
+echo "${FS_V14/0.14.0/0.15.0}" >"$TMP/proxy/scripts"
+FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" update >"$TMP/fs-failed.log" 2>&1
+check "a failed hourly rerun keeps the old version for another try" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
+check "a failed hourly rerun says it will retry" grep -q "Couldn't update the BacAlt team proxy setup" "$TMP/fs-failed.log"
+
+: >"$TOOLS_LOG"
+echo "https://example.com/isinghmitesh/cli-proxy-plugins/fairshare-v9.9.9/fairshare/" >"$TMP/proxy/scripts"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-elsewhere.log" 2>&1
+check "the hourly update ignores scripts from anywhere else" not_logged "^fairshare"
+
+FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" uninstall >"$TMP/fs-stuck.log" 2>&1 && stuck=0 || stuck=$?
+check "uninstall fails when Fair Share's undo fails" [ "$stuck" = 1 ]
+check "uninstall keeps ~/.bacalt to undo Fair Share later" test -f "$BASE/fairshare-scripts"
+"${FS[@]}" bash "$SELF" uninstall >"$TMP/fs-uninstall.log" 2>&1
+check "uninstall undoes Fair Share's setup" logged "^fairshare args=--undo "
+check "uninstall removes ~/.bacalt with the team proxy" not_there "$BASE"
+kill "$PROXY_PID" 2>/dev/null || true
+PROXY_PID=""
 
 echo "== first update of an old install, offline"
 export HOME="$TMP/oldhome"

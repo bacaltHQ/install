@@ -27,6 +27,8 @@ $env:BACALT_HOME = $UserHome
 $env:BACALT_ARCHIVE_DIR = $Archives
 $env:BACALT_INSTALLER_URL = ([uri]$Installer).AbsoluteUri
 if (-not $env:CI) { $env:BACALT_NO_SCHEDULE = '1' }
+# Only the team proxy tests below run Fair Share, against a fake proxy.
+$env:BACALT_SKIP_FAIRSHARE = '1'
 
 $Base = Join-Path $UserHome '.bacalt'
 $Skills = Join-Path $Base 'tooling\skills'
@@ -251,6 +253,96 @@ try {
   Check 'the first good update moves the link to the new snapshot' { Test-PointsTo $oldLink (Join-Path $oldBase 'tooling\skills\old') }
   Check 'the first good update removes the old snapshot' { Test-Gone (Join-Path $oldBase 'skills') }
 
+  Write-Host '== the BacAlt team proxy'
+  $env:BACALT_HOME = Join-Path $Tmp 'fshome'
+  $Base = Join-Path $env:BACALT_HOME '.bacalt'
+  $Self = Join-Path $Base 'install.ps1'
+  $proxyDir = Join-Path $Tmp 'proxy'
+  $fsDir = Join-Path $Tmp 'fairshare'
+  New-Item -ItemType Directory -Force -Path $env:BACALT_HOME, $proxyDir, $fsDir | Out-Null
+  $fsV13 = 'https://raw.githubusercontent.com/isinghmitesh/cli-proxy-plugins/fairshare-v0.13.0/fairshare/'
+  $fsV14 = 'https://raw.githubusercontent.com/isinghmitesh/cli-proxy-plugins/fairshare-v0.14.0/fairshare/'
+  Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV13
+  $proxy = Start-Process -FilePath 'node' -ArgumentList "`"$(Join-Path $Root 'test\fake-proxy.mjs')`" `"$proxyDir`"" -NoNewWindow -PassThru
+  $portFile = Join-Path $proxyDir 'port'
+  for ($i = 0; $i -lt 100 -and -not (Test-Path -LiteralPath $portFile); $i++) { Start-Sleep -Milliseconds 100 }
+  $port = (Get-Content -LiteralPath $portFile -Raw).Trim()
+  # Fair Share's setup.ps1, faked: it records how it ran.
+  Set-Content -LiteralPath (Join-Path $fsDir 'setup.ps1') -Value @(
+    'param([switch]$Undo, [switch]$NoInstall)',
+    '$a = @(); if ($Undo) { $a += "-Undo" }; if ($NoInstall) { $a += "-NoInstall" }',
+    '$line = "fairshare args=$($a -join " ") url=$env:FAIRSHARE_URL key=$env:FAIRSHARE_KEY model=$env:FAIRSHARE_AGY_MODEL models=$env:FAIRSHARE_AGY_MODELS"',
+    'Add-Content -LiteralPath (Join-Path $env:BACALT_HOME "fake-tools.log") -Value $line',
+    '# The real setup.ps1 catches its errors and sets $LASTEXITCODE, without exit.',
+    'if ($env:FAKE_FS_FAIL) { try { throw "failed on purpose" } catch { Write-Host "fairshare setup: failed on purpose"; $global:LASTEXITCODE = 1 }; return }',
+    '$dir = Join-Path $env:BACALT_HOME ".config\fairshare"',
+    'if ($Undo) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue } else { New-Item -ItemType Directory -Force -Path $dir | Out-Null; Set-Content -LiteralPath (Join-Path $dir "setup-state") -Value "base=$env:FAIRSHARE_URL" }'
+  )
+  Remove-Item Env:BACALT_SKIP_FAIRSHARE
+  $env:FAIRSHARE_URL = "http://127.0.0.1:$port"
+  $env:BACALT_FAIRSHARE_SCRIPTS = ([uri]$fsDir).AbsoluteUri + '/'
+  New-Archive 'ffff' @('alpha')
+  try {
+    # A key saved for this Windows user would stand in for a missing one.
+    if (-not [Environment]::GetEnvironmentVariable('FAIRSHARE_KEY', 'User')) {
+      $out = Invoke-Piped
+      Check 'setup without a team key says so' { $out -match "there's no team key" }
+      Check 'setup without a team key still installs the skills' { Test-PointsTo (Join-Path $env:BACALT_HOME '.claude\skills\alpha') (Join-Path $Base 'tooling\skills\alpha') }
+      Check "setup without a team key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
+    }
+
+    $env:FAIRSHARE_KEY = 'sk-team-bad'
+    $out = Invoke-Piped
+    Check 'setup says when the proxy refuses the key' { $out -match "didn't accept that team key" }
+    Check 'setup with a refused key still finishes' { $out -match 'Done\.' }
+    Check "setup with a refused key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
+
+    Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
+    $env:FAIRSHARE_KEY = 'sk-team-good'
+    $out = Invoke-Piped
+    $lines = @(Get-Content -LiteralPath (Get-ToolsLog))
+    Check 'setup runs Fair Share before the tools' { $lines[0].StartsWith('fairshare args= ') -and $lines[1].StartsWith('update ') }
+    Check "Fair Share gets the key, the proxy's public address and the agy models" { Test-ToolsLogged "fairshare args= url=http://127.0.0.1:$port key=sk-team-good model=Gemini 4 Hydrogen (High) models=claude-opus-5-5 gpt-6.1-sol" }
+    Check 'Fair Share runs once on Windows' { @($lines | Where-Object { $_.StartsWith('fairshare') }).Count -eq 1 }
+    Check 'setup records the Fair Share version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV13 }
+    Check 'setup leaves no temporary Fair Share files' { -not (Get-ChildItem -LiteralPath $Base -Force -Filter '.fairshare.*') }
+
+    Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update leaves Fair Share alone while its version stays' { -not (Test-ToolsLogged 'fairshare args') }
+
+    Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update reruns Fair Share for a new version, installing nothing' { Test-ToolsLogged "fairshare args=-NoInstall url=http://127.0.0.1:$port key=sk-team-good" }
+    Check 'the hourly update records the new version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
+    Check 'the hourly update says so' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern 'Updated the BacAlt team proxy setup to fairshare-v0.14.0' -SimpleMatch -Quiet }
+
+    Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14.Replace('0.14.0', '0.15.0')
+    $env:FAKE_FS_FAIL = '1'
+    $null = Invoke-Saved 'update'
+    Remove-Item Env:FAKE_FS_FAIL
+    Check 'a failed hourly rerun keeps the old version for another try' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
+    Check 'a failed hourly rerun says it will retry' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern "Couldn't update the BacAlt team proxy setup" -SimpleMatch -Quiet }
+
+    Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
+    Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value 'https://example.com/isinghmitesh/cli-proxy-plugins/fairshare-v9.9.9/fairshare/'
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update ignores scripts from anywhere else' { -not (Test-ToolsLogged 'fairshare args') }
+
+    $env:FAKE_FS_FAIL = '1'
+    $code = Invoke-Saved 'uninstall'
+    Remove-Item Env:FAKE_FS_FAIL
+    Check "uninstall fails when Fair Share's undo fails" { $code -eq 1 }
+    Check 'uninstall keeps .bacalt to undo Fair Share later' { Test-Path -LiteralPath (Join-Path $Base 'fairshare-scripts') }
+    $null = Invoke-Saved 'uninstall'
+    Check "uninstall undoes Fair Share's setup" { Test-ToolsLogged 'fairshare args=-Undo ' }
+    Check 'uninstall removes .bacalt with the team proxy' { Test-Gone $Base }
+  } finally {
+    Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue
+    Remove-Item Env:FAIRSHARE_URL, Env:FAIRSHARE_KEY, Env:BACALT_FAIRSHARE_SCRIPTS, Env:FAKE_FS_FAIL -ErrorAction SilentlyContinue
+    $env:BACALT_SKIP_FAIRSHARE = '1'
+  }
+
   Write-Host '== the GitHub token'
   # gh 2.108 and later writes a warning to stderr before an expiring token.
   # Only the token on stdout may reach the Authorization header. CI signs in
@@ -302,7 +394,7 @@ try {
     Check 'uninstall removes the real install' { Test-Gone $Base }
   }
 } finally {
-  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL -ErrorAction SilentlyContinue
+  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 

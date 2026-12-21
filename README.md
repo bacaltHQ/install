@@ -1,6 +1,6 @@
 # Set up a computer for BacAlt
 
-Two steps get a computer ready for BacAlt work. First, connect it to the BacAlt network, so it can reach BacAlt's shared machines. Second, install the BacAlt skills and tools for T3 Code.
+Two steps get a computer ready for BacAlt work. First, connect it to the BacAlt network, so it can reach BacAlt's shared machines. Second, install the AI agents, the BacAlt skills and the tools for T3 Code, and connect the agents to the BacAlt team proxy. Do them in this order, because the team proxy is on the BacAlt network.
 
 ## Step 1: connect to the BacAlt network
 
@@ -62,9 +62,15 @@ On Windows, in PowerShell, or double-click `Reset-Tailscale-Server.reg` from the
 
 On Linux, run `sudo tailscale logout`.
 
-## Step 2: install the BacAlt skills and tools
+## Step 2: install the agents, skills and tools
 
-Skills teach the AI agents in T3 Code how BacAlt does certain tasks. Tools help the agents work with less noise, for example by reading Word and PDF files as short text, searching PubMed and keeping long command output out of the chat. One command installs both for Claude Code and Codex. After that, your computer downloads new and changed skills and tools every hour without asking.
+One command does all of this:
+
+- It installs Claude Code, Codex and the Antigravity CLI, the AI agents T3 Code uses, if they're missing. It connects them to the BacAlt team proxy with your own team key, so they use BacAlt's shared subscriptions. The agents reach the proxy only while this computer is on the BacAlt network.
+- It installs the skills, which teach the agents how BacAlt does certain tasks.
+- It installs the tools, which help the agents work with less noise. For example, they read Word and PDF files as short text, search PubMed and keep long command output out of the chat.
+
+After that, your computer downloads new and changed skills and tools every hour without asking.
 
 You don't need git or anything else installed first. On a Mac or Linux computer you don't need admin rights. On Windows, if the PC doesn't have the Microsoft Visual C++ runtime, Windows asks once for permission to install it, because one of the tools needs it. Click Yes. If you click No, everything else still installs.
 
@@ -73,6 +79,8 @@ You don't need git or anything else installed first. On a Mac or Linux computer 
 1. Make sure you have a GitHub account. If you don't, create one at [github.com/signup](https://github.com/signup).
 2. Send your GitHub username to a bacaltHQ admin and ask for access to the BacAlt skills.
 3. Accept the invitation. It arrives by email, and it's also at [github.com/orgs/bacaltHQ/invitation](https://github.com/orgs/bacaltHQ/invitation).
+4. Ask a BacAlt admin for your team key. They create it for you on the team proxy's Fair Share page. The install command asks you to paste it.
+5. Install T3 Code and open it once, so the command can set up its Antigravity models too.
 
 ### Install on a Mac
 
@@ -84,7 +92,8 @@ You don't need git or anything else installed first. On a Mac or Linux computer 
    ```
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Command and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
-4. Terminal says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
+4. Terminal asks for your team key. Paste it with Command and V and press Return. It stays hidden as you paste. If you don't have it yet, press Return to skip, and run the command again once you do.
+5. Terminal says "Done" and lists the skills. Quit T3 Code with Command and Q, open it again, then start a new thread to use them.
 
 ### Install on Linux
 
@@ -100,11 +109,12 @@ Paste the Mac command into a terminal. If no browser opens, open [github.com/log
    ```
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Ctrl and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
-4. PowerShell says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
+4. PowerShell asks for your team key. Paste it with Ctrl and V and press Enter. It stays hidden as you paste. If you don't have it yet, press Enter to skip, and run the command again once you do.
+5. PowerShell says "Done" and lists the skills. Close T3 Code, open it again, then start a new thread to use them.
 
 ## Or let T3 Code do both steps
 
-Paste this into a new T3 Code thread:
+This needs an agent in T3 Code that already works, so on a new computer use the commands above instead. Paste this into a new T3 Code thread:
 
 > Connect this computer to the BacAlt network, then install the BacAlt skills, by running the commands for my operating system from https://github.com/bacaltHQ/install. When it shows a GitHub code, tell me the code. When I need to sign in or click something, tell me what to do.
 
@@ -116,6 +126,7 @@ Every hour, and each time you sign in to your computer, it downloads any skill o
 
 - A `.bacalt` folder in your home folder. It holds the skills and tools, a copy of the installer and the `bacalt` command. It also holds the GitHub CLI and Node.js, but only if your computer didn't have them already.
 - A link to each skill in `.claude/skills` and `.agents/skills`, where T3 Code's agents look for skills. If you already have a skill with the same name, yours stays and the BacAlt one isn't linked there.
+- Claude Code, Codex and the Antigravity CLI, if they were missing, each from its maker's own installer. Fair Share's setup script connects them, and T3 Code's Antigravity provider, to the BacAlt team proxy. It saves your team key in `~/.config/fairshare/key` on a Mac or Linux, and in the `FAIRSHARE_KEY` user variable on Windows. When the proxy moves to a new Fair Share version, the hourly update runs that script again.
 - The tools, added to Claude Code's and Codex's settings and approved for use, so the agents don't stop to ask about them.
 - The hourly update: a launchd job called `bio.bacalt.tooling-update` on a Mac, a systemd timer or crontab line on Linux, and a scheduled task called "BacAlt tooling update" on Windows.
 - Your GitHub sign-in, kept by the GitHub CLI in the macOS keychain, the Linux keyring or Windows Credential Manager. The installer uses it only to download the skills and tools.
@@ -133,6 +144,8 @@ To fix what it finds, run `bacalt repair`. To download the latest version right 
 If that doesn't help, run the install command again. It repairs a broken install and signs you in again when needed, and it's safe to run as many times as you like.
 
 If it says your GitHub account can't open bacaltHQ/tooling, accept the invitation from "Before you start", or ask a bacaltHQ admin to add your account.
+
+If it says it couldn't reach the BacAlt team proxy, connect to the BacAlt network (step 1) and run the command again. If it says the proxy didn't accept your team key, check the key with a BacAlt admin.
 
 If the network step fails, the window says why and what to do. Running the command again is safe. If Tailscale says it's connected but you can't reach a BacAlt machine, check that the Tailscale menu shows your bacalt.bio account as the active one.
 
@@ -155,7 +168,7 @@ On Windows, paste this into PowerShell:
 powershell -ExecutionPolicy Bypass -File "$HOME\.bacalt\install.ps1" uninstall
 ```
 
-This removes the skills, the tools, the hourly update and the `.bacalt` folder. Your GitHub sign-in stays.
+This removes the skills, the tools, the hourly update and the `.bacalt` folder. It also disconnects the agents from the BacAlt team proxy and removes your team key. The agents and your GitHub sign-in stay.
 
 ## Let a BacAlt admin connect to this computer (optional)
 
@@ -212,13 +225,15 @@ The installer does the parts that need no Node.js:
 1. It downloads the GitHub CLI when it's missing and signs the person in.
 2. It downloads a snapshot of bacaltHQ/tooling's `main` into `~/.bacalt/tooling` and links the skills.
 3. It makes sure a new enough Node.js is installed, using the version pinned in the snapshot's `tools/node.json`.
-4. It runs the snapshot's `scripts/tools/main.mjs` with `update`, or with `remove` on uninstall. It sets `BACALT_NODE` to that Node.js and `BACALT_INSTALLER` to the saved installer, which is what `bacalt update` runs.
-5. It adds the hourly job.
+4. It runs Fair Share's `setup.sh` or `setup.ps1` from [isinghmitesh/cli-proxy-plugins](https://github.com/isinghmitesh/cli-proxy-plugins), at the release tag the team proxy's usage page names. That script installs the agents and connects them to the proxy, so it runs before the tools, which need the agents. The installer reads the person's proxy address and Antigravity models from the proxy, as the usage page does. On a Mac or Linux, it runs the script again with `--no-install` after the tools step if rtk only just arrived, so Fair Share adds its savings report. Uninstall runs it with `--undo`.
+5. It runs the snapshot's `scripts/tools/main.mjs` with `update`, or with `remove` on uninstall. It sets `BACALT_NODE` to that Node.js and `BACALT_INSTALLER` to the saved installer, which is what `bacalt update` runs.
+6. It adds the hourly job. The hourly update runs Fair Share's script again only when the proxy names a new release tag, because every run backs up each settings file it changes, and those backups hold the key.
 
 Every machine downloads `install.sh` or `install.ps1` from `main` every hour and runs it. A change merged here therefore runs on every machine within an hour. Make changes through a pull request. CI runs `test/test.sh` on Mac and Linux and `test/test.ps1` on Windows. Each run includes real downloads of the GitHub CLI, the pinned Node.js and a snapshot of this repo.
 
 - Run `test/test.sh` before you push a change to `install.sh`. `GH_TOKEN=$(gh auth token) test/test.sh real` also does the real downloads into a throwaway home folder.
 - You can't run `test/test.ps1` on a Mac, so wait for the Windows job before you merge a change to `install.ps1`.
+- The tests run Fair Share against `test/fake-proxy.mjs` and a fake setup script. To move to another team proxy, change `https://proxy.tail.bacalt.ai` in both installers. `FAIRSHARE_URL` overrides it for one run.
 - Keep `install.ps1` ASCII only, because Windows PowerShell 5.1 reads files without a byte order mark as ANSI. It must never call `exit` when piped into `iex`, because that would close the user's PowerShell window.
 - `tailscale.sh` and `tailscale.ps1` connect a computer to the BacAlt network. On a Mac and Windows they set Tailscale's `LoginURL` system policy, the same setting an MDM profile sets, then run `tailscale login --login-server`. The `.reg` files in `tailscale-windows-setup` set and remove the same Windows value. To move to another login server, change `https://hs.bacalt.ai` in both scripts, both test files and `Setup-Tailscale-Server.reg`.
 - `test/tailscale.sh` runs against a fake Tailscale in a throwaway folder, so it's safe on your own Mac. `test/tailscale.ps1` writes the real policy to the registry, so it runs only on CI.

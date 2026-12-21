@@ -22,18 +22,22 @@
 #
 # Each folder in .bacalt\tooling\skills is linked, as a directory junction, into
 # %USERPROFILE%\.claude\skills (Claude Code) and %USERPROFILE%\.agents\skills
-# (Codex), which T3 Code reads. Then the snapshot's scripts\tools\main.mjs
-# installs and checks the tools listed in its tools\tools.json. A scheduled task
-# runs update every hour and at sign-in. No step needs git. Only one needs admin
-# rights: setup installs the Microsoft Visual C++ runtime if it's missing, and
-# Windows asks for permission once.
+# (Codex), which T3 Code reads. Setup then runs Fair Share's setup.ps1, which
+# installs Claude Code, Codex and the Antigravity CLI if they're missing and
+# connects them to the BacAlt team proxy with the person's team key. Then the
+# snapshot's scripts\tools\main.mjs installs and checks the tools listed in its
+# tools\tools.json. A scheduled task runs update every hour and at sign-in. No
+# step needs git. Only one needs admin rights: setup installs the Microsoft
+# Visual C++ runtime if it's missing, and Windows asks for permission once.
 #
 # This script runs two ways: piped into Invoke-Expression, where it has no file
 # and must never call exit, and as a file from the scheduled task.
 #
 # test\test.ps1 sets BACALT_HOME, BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL,
-# BACALT_REPO, BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD and
-# BACALT_IGNORE_SYSTEM_NODE. BACALT_SKIP_TOOLS=1 installs the skills alone.
+# BACALT_REPO, BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD, BACALT_IGNORE_SYSTEM_NODE,
+# FAIRSHARE_URL, FAIRSHARE_KEY and BACALT_FAIRSHARE_SCRIPTS, which serves
+# setup.ps1 from somewhere else. BACALT_SKIP_TOOLS=1 installs the skills without
+# the tools, and BACALT_SKIP_FAIRSHARE=1 without the team proxy.
 #
 # Keep this file ASCII only: Windows PowerShell 5.1 reads files as ANSI.
 
@@ -64,9 +68,18 @@
     (Join-Path $UserHome '.claude\skills'),
     (Join-Path $UserHome '.agents\skills')
   )
+  # The BacAlt team proxy, which runs Fair Share. It's on the BacAlt network only.
+  $Proxy = if ($env:FAIRSHARE_URL) { $env:FAIRSHARE_URL } else { 'https://proxy.tail.bacalt.ai' }
+  $Proxy = $Proxy.TrimEnd('/')
+  $FsDir = Join-Path $UserHome '.config\fairshare'
+  $FsScriptsFile = Join-Path $Base 'fairshare-scripts'
+  $FsScriptsPattern = '^https://raw\.githubusercontent\.com/isinghmitesh/cli-proxy-plugins/fairshare-v[0-9]+\.[0-9]+\.[0-9]+/fairshare/$'
 
   # Shared state. A hashtable, so functions can write to it without scope tricks.
-  $State = @{ Output = ''; Background = ($Mode -eq 'update' -and $InBackground) }
+  $State = @{
+    Output = ''; Background = ($Mode -eq 'update' -and $InBackground)
+    TeamKey = ''; FsUrl = $Proxy; FsAgyModel = ''; FsAgyModels = ''
+  }
 
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -519,6 +532,193 @@
     }
   }
 
+  # ---- The BacAlt team proxy ----
+  # Fair Share's setup.ps1 connects Claude Code, Codex and the Antigravity CLI
+  # to the team proxy. It installs any of them that's missing with the vendor's
+  # own installer, and saves the person's team key in the FAIRSHARE_KEY user
+  # variable. This part finds the key, asks the proxy which version of
+  # setup.ps1 to run, and runs it. .bacalt\fairshare-scripts records that
+  # version.
+
+  # Sets $State.TeamKey: FAIRSHARE_KEY, the saved key, or with -Ask, one the
+  # person pastes. It asks only in a console a person uses, never in the
+  # hourly task or in tests.
+  function Get-TeamKey([switch]$Ask) {
+    $key = $env:FAIRSHARE_KEY
+    if (-not $key) { $key = [Environment]::GetEnvironmentVariable('FAIRSHARE_KEY', 'User') }
+    if (-not $key -and $Ask -and -not $State.Background -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
+      Write-Host 'Paste your team key from a BacAlt admin and press Enter. It stays hidden.'
+      Write-Host 'To skip this for now, press Enter alone.'
+      $secure = Read-Host -AsSecureString 'Team key'
+      $key = (New-Object System.Net.NetworkCredential('', $secure)).Password
+    }
+    $State.TeamKey = ([string]$key) -replace '\s', ''
+  }
+
+  # Returns the folder of setup scripts for the Fair Share version the proxy
+  # runs, which the proxy's usage page names, or $null. Only Fair Share's own
+  # release tags on GitHub count, so a changed page can't send this anywhere
+  # else.
+  function Get-FsScriptsUrl {
+    try {
+      $page = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "$Proxy/v0/resource/plugins/fairshare/usage").Content
+    } catch {
+      return $null
+    }
+    if ($page -is [byte[]]) { $page = [Text.Encoding]::UTF8.GetString($page) }
+    $m = [regex]::Match([string]$page, 'const SCRIPTS = "([^"]*)"')
+    if ($m.Success -and $m.Groups[1].Value -cmatch $FsScriptsPattern) { return $m.Groups[1].Value }
+    return $null
+  }
+
+  # Reads this person's settings from the proxy into $State, as the usage page
+  # does. Returns 0, 2 when the proxy refuses the key, or 1 when it can't be
+  # reached.
+  function Get-FsSettings {
+    $State.FsUrl = $Proxy
+    $State.FsAgyModel = ''
+    $State.FsAgyModels = ''
+    try {
+      $headers = @{ Authorization = "Bearer $($State.TeamKey)"; 'X-Fairshare-Usage' = '1' }
+      $content = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -Uri "$Proxy/v1/models" -Headers $headers).Content
+    } catch {
+      $response = $_.Exception.Response
+      if ($response -and [int]$response.StatusCode -eq 401) { return 2 }
+      return 1
+    }
+    if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
+    $setup = $null
+    try { $setup = (ConvertFrom-Json ([string]$content)).setup } catch { $setup = $null }
+    if ($setup) {
+      if ($setup.public_url) { $State.FsUrl = ([string]$setup.public_url).TrimEnd('/') }
+      if ($setup.agy_model) { $State.FsAgyModel = [string]$setup.agy_model }
+      if ($setup.agy_models) { $State.FsAgyModels = (@($setup.agy_models) -join ' ') }
+    }
+    return 0
+  }
+
+  # Downloads setup.ps1 from the scripts folder and runs it in its own
+  # PowerShell, with -NoInstall or -Undo when given. The key and settings go in
+  # FAIRSHARE_* variables, which setup.ps1 reads, so they stay off the command
+  # line. setup.ps1 reports a failure in $LASTEXITCODE, not with exit, and
+  # powershell -File would exit 0 then, so a -Command wrapper passes it on.
+  function Invoke-FairShare([string]$Scripts, [string]$Switch = '') {
+    $from = if ($env:BACALT_FAIRSHARE_SCRIPTS) { $env:BACALT_FAIRSHARE_SCRIPTS } else { $Scripts }
+    New-Item -ItemType Directory -Force -Path $Base | Out-Null
+    $script = Join-Path $Base ('.fairshare.' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+    try {
+      $uri = [uri]($from + 'setup.ps1')
+      if ($uri.IsFile) {
+        Copy-Item -LiteralPath $uri.LocalPath -Destination $script
+      } else {
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $uri -OutFile $script
+      }
+    } catch {
+      Remove-Item -LiteralPath $script -ErrorAction SilentlyContinue
+      Write-Note "Couldn't download Fair Share's setup script from $Scripts"
+      return $false
+    }
+    $vars = @{ FAIRSHARE_URL = $State.FsUrl; FAIRSHARE_KEY = $State.TeamKey; FAIRSHARE_AGY_MODEL = $State.FsAgyModel; FAIRSHARE_AGY_MODELS = $State.FsAgyModels }
+    $saved = @{}
+    foreach ($name in $vars.Keys) {
+      $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+      [Environment]::SetEnvironmentVariable($name, $vars[$name], 'Process')
+    }
+    $command = "`$global:LASTEXITCODE = 0; & '" + $script.Replace("'", "''") + "' $Switch; exit `$LASTEXITCODE"
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      if ($State.Background) {
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $command 2>&1 | ForEach-Object { Write-Note "$_" }
+        return ($LASTEXITCODE -eq 0)
+      }
+      $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$command`"" -NoNewWindow -Wait -PassThru
+      return ($process.ExitCode -eq 0)
+    } finally {
+      $ErrorActionPreference = $previous
+      foreach ($name in $vars.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
+      Remove-Item -LiteralPath $script -ErrorAction SilentlyContinue
+    }
+  }
+
+  # The vendor installers add the agents to the user PATH, which this process
+  # doesn't see yet. The tools step looks for them on PATH.
+  function Update-ProcessPath {
+    $all = @([Environment]::GetEnvironmentVariable('Path', 'User'), [Environment]::GetEnvironmentVariable('Path', 'Machine'), $env:Path) -join ';'
+    $env:Path = (@($all -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';')
+  }
+
+  # Connects the agents to the team proxy during setup. When it can't, it says
+  # why and returns $false, and setup goes on: the skills and tools don't need
+  # it.
+  function Connect-TeamProxy {
+    if ($env:BACALT_SKIP_FAIRSHARE) { return $true }
+    Write-Host ''
+    Get-TeamKey -Ask
+    if (-not $State.TeamKey) {
+      Write-Host "Skipped connecting Claude Code, Codex and Antigravity to the BacAlt team proxy, because there's no team key. Run the command again once a BacAlt admin gives you one."
+      return $false
+    }
+    if ($State.TeamKey -notmatch '^[A-Za-z0-9._-]+$') {
+      Write-Host "WARNING: that doesn't look like a team key. Copy it again from the BacAlt admin's message, then run the command again." -ForegroundColor Yellow
+      return $false
+    }
+    $status = Get-FsSettings
+    if ($status -eq 2) {
+      Write-Host "WARNING: the BacAlt team proxy didn't accept that team key. Check it with a BacAlt admin, then run the command again." -ForegroundColor Yellow
+      return $false
+    }
+    if ($status -ne 0) {
+      Write-Host "WARNING: couldn't reach the BacAlt team proxy at $Proxy. Connect this PC to the BacAlt network (step 1), then run the command again." -ForegroundColor Yellow
+      return $false
+    }
+    $scripts = Get-FsScriptsUrl
+    if (-not $scripts) {
+      Write-Host "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask IT." -ForegroundColor Yellow
+      return $false
+    }
+    Write-Host 'Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy...'
+    $ok = Invoke-FairShare $scripts
+    Update-ProcessPath
+    if (-not $ok) {
+      Write-Host 'WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT.' -ForegroundColor Yellow
+      return $false
+    }
+    Set-Content -LiteralPath $FsScriptsFile -Value $scripts
+    return $true
+  }
+
+  # Runs Fair Share's setup again, installing nothing, once the proxy moves to
+  # a new Fair Share version. Every run backs up each file it changes, so it
+  # doesn't run every hour.
+  function Update-TeamProxy {
+    if ($env:BACALT_SKIP_FAIRSHARE -or -not (Test-Path -LiteralPath $FsScriptsFile)) { return }
+    Get-TeamKey
+    if (-not $State.TeamKey) { return }
+    $scripts = Get-FsScriptsUrl
+    if (-not $scripts -or $scripts -eq (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim()) { return }
+    if ((Get-FsSettings) -ne 0) { return }
+    $tag = ($scripts.TrimEnd('/') -split '/')[-2]
+    if (Invoke-FairShare $scripts '-NoInstall') {
+      Set-Content -LiteralPath $FsScriptsFile -Value $scripts
+      Write-Note "Updated the BacAlt team proxy setup to $tag"
+    } else {
+      Write-Note "Couldn't update the BacAlt team proxy setup to $tag. Will try again in an hour."
+    }
+  }
+
+  # Removes what Fair Share's setup changed, if this installer ran it. The
+  # agents stay installed. Uninstall stops when that fails, so .bacalt stays
+  # for another try.
+  function Disconnect-TeamProxy {
+    if ($env:BACALT_SKIP_FAIRSHARE -or -not (Test-Path -LiteralPath $FsScriptsFile) -or -not (Test-Path -LiteralPath (Join-Path $FsDir 'setup-state'))) { return }
+    $scripts = (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim()
+    if ($scripts -cnotmatch $FsScriptsPattern) { return }
+    if (-not (Invoke-FairShare $scripts '-Undo')) {
+      throw "couldn't disconnect the agents from the BacAlt team proxy, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
+    }
+  }
+
   function Register-UpdateTask {
     if ($env:BACALT_NO_SCHEDULE) { return }
     $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update background"
@@ -571,6 +771,9 @@
     Sync-Link -ShowSkipped
     Remove-OldLayout -Setup
     Install-VcRuntime
+    # The team proxy step installs the agents, so it goes before the tools,
+    # which need them.
+    $proxyOk = Connect-TeamProxy
     $toolsOk = Invoke-Tools 'update'
 
     $scheduled = $true
@@ -592,10 +795,15 @@
     if (-not $toolsOk) {
       Write-Host "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair" -ForegroundColor Yellow
     }
+    if (-not $proxyOk) {
+      Write-Host "WARNING: Claude Code, Codex and Antigravity aren't connected to the BacAlt team proxy. The reason is above." -ForegroundColor Yellow
+    }
     if ($scheduled) {
       Write-Host 'This PC checks for new and changed skills and tools every hour.'
     }
-    Write-Host 'Start a new thread in T3 Code to use them.'
+    # T3 Code reads PATH and the agents' settings only when it starts, and
+    # closing its last window quits it on Windows.
+    Write-Host 'Close T3 Code, open it again, then start a new thread to use them.'
   }
 
   function Invoke-Update {
@@ -639,6 +847,7 @@
     Sync-Link
     Remove-OldLayout
     Invoke-Tools 'update' | Out-Null
+    Update-TeamProxy
   }
 
   function Invoke-Uninstall {
@@ -649,6 +858,7 @@
     if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
       throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
     }
+    Disconnect-TeamProxy
     foreach ($target in $Targets) {
       foreach ($entry in @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)) {
         if (Test-OurLink (Get-LinkTarget $entry.FullName)) {

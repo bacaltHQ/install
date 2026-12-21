@@ -23,15 +23,19 @@
 #   install.sh   This script, refreshed from GitHub on every update.
 #
 # Each folder in ~/.bacalt/tooling/skills is linked into ~/.claude/skills
-# (Claude Code) and ~/.agents/skills (Codex), which T3 Code reads. Then the
-# snapshot's scripts/tools/main.mjs installs and checks the tools listed in its
-# tools/tools.json. An hourly job runs update: a launchd agent on a Mac, and a
-# systemd user timer, or a crontab line, on Linux. No step needs admin rights
-# or git.
+# (Claude Code) and ~/.agents/skills (Codex), which T3 Code reads. Setup then
+# runs Fair Share's setup.sh, which installs Claude Code, Codex and the
+# Antigravity CLI if they're missing and connects them to the BacAlt team proxy
+# with the person's team key. Then the snapshot's scripts/tools/main.mjs
+# installs and checks the tools listed in its tools/tools.json. An hourly job
+# runs update: a launchd agent on a Mac, and a systemd user timer, or a crontab
+# line, on Linux. No step needs admin rights or git.
 #
 # test/test.sh sets BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL, BACALT_REPO,
-# BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD and BACALT_IGNORE_SYSTEM_NODE.
-# BACALT_SKIP_TOOLS=1 installs the skills alone.
+# BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD, BACALT_IGNORE_SYSTEM_NODE,
+# FAIRSHARE_URL, FAIRSHARE_KEY and BACALT_FAIRSHARE_SCRIPTS, which serves
+# setup.sh from somewhere else. BACALT_SKIP_TOOLS=1 installs the skills
+# without the tools, and BACALT_SKIP_FAIRSHARE=1 without the team proxy.
 
 set -euo pipefail
 
@@ -54,6 +58,12 @@ UNIT="bacalt-tooling-update"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 CRON_MARK="# bacalt-tooling-update"
 TARGETS=("$HOME/.claude/skills" "$HOME/.agents/skills")
+# The BacAlt team proxy, which runs Fair Share. It's on the BacAlt network only.
+PROXY="${FAIRSHARE_URL:-https://proxy.tail.bacalt.ai}"
+PROXY="${PROXY%/}"
+FS_DIR="$HOME/.config/fairshare"
+FS_SCRIPTS_FILE="$BASE/fairshare-scripts"
+FS_SCRIPTS_PATTERN='^https://raw\.githubusercontent\.com/isinghmitesh/cli-proxy-plugins/fairshare-v[0-9]+\.[0-9]+\.[0-9]+/fairshare/$'
 
 case "$(uname -s)" in
   Darwin)
@@ -536,6 +546,165 @@ trim_log() {
   fi
 }
 
+# ---- The BacAlt team proxy ----
+# Fair Share's setup.sh connects Claude Code, Codex and the Antigravity CLI to
+# the team proxy. It installs any of them that's missing with the vendor's own
+# installer, and saves the person's team key in ~/.config/fairshare/key. This
+# part finds the key, asks the proxy which version of setup.sh to run, and
+# runs it. ~/.bacalt/fairshare-scripts records that version.
+
+TEAM_KEY=""
+FS_RAN=""
+FS_URL="$PROXY"
+FS_AGY_MODEL=""
+FS_AGY_MODELS=""
+
+# Sets TEAM_KEY: FAIRSHARE_KEY, the saved key, or with "ask", one the person
+# pastes. It asks only when a person watches the output, never in the hourly
+# job or in tests.
+team_key() {
+  TEAM_KEY="${FAIRSHARE_KEY:-}"
+  if [ -z "$TEAM_KEY" ] && [ -f "$FS_DIR/key" ]; then
+    TEAM_KEY="$(cat "$FS_DIR/key")"
+  fi
+  if [ -z "$TEAM_KEY" ] && [ "${1:-}" = "ask" ] && [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
+    printf 'Paste your team key from a BacAlt admin and press Return. It stays hidden.\n' >/dev/tty
+    printf 'To skip this for now, press Return alone: ' >/dev/tty
+    stty -echo </dev/tty 2>/dev/null || true
+    IFS= read -r TEAM_KEY </dev/tty || true
+    stty echo </dev/tty 2>/dev/null || true
+    printf '\n' >/dev/tty
+  fi
+  TEAM_KEY="$(printf '%s' "$TEAM_KEY" | tr -d '[:space:]')"
+}
+
+# Prints the folder of setup scripts for the Fair Share version the proxy runs,
+# which the proxy's usage page names. Only Fair Share's own release tags on
+# GitHub count, so a changed page can't send this anywhere else.
+fs_scripts_url() {
+  local page url
+  page="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
+  if ! curl -fsS -m 20 -o "$page" "$PROXY/v0/resource/plugins/fairshare/usage" 2>/dev/null; then
+    rm -f "$page"
+    return 1
+  fi
+  url="$(sed -n 's/.*const SCRIPTS = "\([^"]*\)".*/\1/p' "$page" | head -n 1)"
+  rm -f "$page"
+  printf '%s\n' "$url" | grep -qE "$FS_SCRIPTS_PATTERN" || return 1
+  printf '%s\n' "$url"
+}
+
+# Reads this person's settings from the proxy into FS_URL, FS_AGY_MODEL and
+# FS_AGY_MODELS, as the usage page does. Returns 2 when the proxy refuses the
+# key, and 1 when it can't be reached.
+fs_settings() {
+  local body code
+  FS_URL="$PROXY" FS_AGY_MODEL="" FS_AGY_MODELS=""
+  body="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
+  # The key reaches curl on stdin, so it never shows in the process list.
+  code="$(printf 'Authorization: Bearer %s\n' "$TEAM_KEY" | curl -sS -m 20 -o "$body" -w '%{http_code}' -H @- -H 'X-Fairshare-Usage: 1' "$PROXY/v1/models" 2>/dev/null || true)"
+  case "$code" in
+    200) ;;
+    401) rm -f "$body"; return 2 ;;
+    *) rm -f "$body"; return 1 ;;
+  esac
+  FS_URL="$(json_field "$body" public_url)"
+  FS_URL="${FS_URL%/}"
+  [ -n "$FS_URL" ] || FS_URL="$PROXY"
+  FS_AGY_MODEL="$(json_field "$body" agy_model)"
+  FS_AGY_MODELS="$(sed -n 's/.*"agy_models": *\[\([^]]*\)\].*/\1/p' "$body" | head -n 1 | tr -d '"' | tr ',' ' ')"
+  rm -f "$body"
+}
+
+# Downloads setup.sh from the scripts folder $1 and runs it with the other
+# arguments. ~/.bacalt/bin comes first on PATH, so setup.sh finds rtk.
+fs_run() {
+  local scripts="$1" script status=0
+  shift
+  script="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
+  if ! curl -fsSL -o "$script" "${BACALT_FAIRSHARE_SCRIPTS:-$scripts}setup.sh" 2>/dev/null; then
+    rm -f "$script"
+    say "Couldn't download Fair Share's setup script from $scripts"
+    return 1
+  fi
+  FAIRSHARE_URL="$FS_URL" FAIRSHARE_KEY="$TEAM_KEY" FAIRSHARE_AGY_MODEL="$FS_AGY_MODEL" FAIRSHARE_AGY_MODELS="$FS_AGY_MODELS" \
+    PATH="$BIN:$HOME/.local/bin:$PATH" sh "$script" "$@" </dev/null || status=$?
+  rm -f "$script"
+  return "$status"
+}
+
+# Connects the agents to the team proxy during setup. When it can't, it says
+# why and returns 1, and setup goes on: the skills and tools don't need it.
+setup_team_proxy() {
+  local scripts status=0
+  [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] || return 0
+  say ""
+  team_key ask
+  if [ -z "$TEAM_KEY" ]; then
+    say "Skipped connecting Claude Code, Codex and Antigravity to the BacAlt team proxy, because there's no team key. Run the command again once a BacAlt admin gives you one."
+    return 1
+  fi
+  case "$TEAM_KEY" in
+    *[!A-Za-z0-9._-]*)
+      say "WARNING: that doesn't look like a team key. Copy it again from the BacAlt admin's message, then run the command again."
+      return 1
+      ;;
+  esac
+  fs_settings || status=$?
+  case "$status" in
+    0) ;;
+    2)
+      say "WARNING: the BacAlt team proxy didn't accept that team key. Check it with a BacAlt admin, then run the command again."
+      return 1
+      ;;
+    *)
+      say "WARNING: couldn't reach the BacAlt team proxy at $PROXY. Connect this computer to the BacAlt network (step 1), then run the command again."
+      return 1
+      ;;
+  esac
+  if ! scripts="$(fs_scripts_url)"; then
+    say "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask IT."
+    return 1
+  fi
+  say "Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy..."
+  if ! fs_run "$scripts"; then
+    say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT."
+    return 1
+  fi
+  printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE" || return 1
+  FS_RAN="$scripts"
+}
+
+# Runs Fair Share's setup again, installing nothing, once the proxy moves to a
+# new Fair Share version. Every run backs up each file it changes, and those
+# backups hold the key, so it doesn't run every hour.
+refresh_team_proxy() {
+  local scripts tag
+  [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] && [ -f "$FS_SCRIPTS_FILE" ] || return 0
+  team_key
+  [ -n "$TEAM_KEY" ] || return 0
+  scripts="$(fs_scripts_url)" || return 0
+  [ "$scripts" != "$(cat "$FS_SCRIPTS_FILE")" ] || return 0
+  fs_settings || return 0
+  tag="${scripts%/fairshare/}"
+  if fs_run "$scripts" --no-install; then
+    printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE"
+    say "Updated the BacAlt team proxy setup to ${tag##*/}"
+  else
+    say "Couldn't update the BacAlt team proxy setup to ${tag##*/}. Will try again in an hour."
+  fi
+}
+
+# Removes what Fair Share's setup changed, if this installer ran it. The
+# agents stay installed. Returns 1 when that fails.
+undo_team_proxy() {
+  local scripts
+  [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] && [ -f "$FS_SCRIPTS_FILE" ] && [ -f "$FS_DIR/setup-state" ] || return 0
+  scripts="$(cat "$FS_SCRIPTS_FILE")"
+  printf '%s\n' "$scripts" | grep -qE "$FS_SCRIPTS_PATTERN" || return 0
+  fs_run "$scripts" --undo
+}
+
 cmd_setup() {
   [ "$OS" != "other" ] || die "this installer is for Mac and Linux. On Windows, use the PowerShell command from https://github.com/bacaltHQ/install."
 
@@ -562,8 +731,17 @@ cmd_setup() {
   link_all verbose
   remove_old_layout setup
 
-  local tools_ok=1 scheduled=1
+  # The team proxy step installs the agents, so it goes before the tools,
+  # which need them.
+  local tools_ok=1 scheduled=1 proxy_ok=1 had_rtk=0
+  command -v rtk >/dev/null 2>&1 && had_rtk=1
+  setup_team_proxy || proxy_ok=0
   run_tools update || tools_ok=0
+  # Fair Share adds its savings report only when it finds rtk, which the tools
+  # step may have just installed.
+  if [ -n "$FS_RAN" ] && [ "$had_rtk" = 0 ] && [ -x "$BIN/rtk" ]; then
+    fs_run "$FS_RAN" --no-install >/dev/null 2>&1 || true
+  fi
   schedule || scheduled=0
 
   local names
@@ -577,12 +755,20 @@ cmd_setup() {
   if [ "$tools_ok" = 0 ]; then
     say "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair"
   fi
+  if [ "$proxy_ok" = 0 ]; then
+    say "WARNING: Claude Code, Codex and Antigravity aren't connected to the BacAlt team proxy. The reason is above."
+  fi
   if [ "$scheduled" = 1 ]; then
     say "$MACHINE checks for new and changed skills and tools every hour."
   else
     say "WARNING: couldn't set up the hourly update. Run the command again, or ask IT."
   fi
-  say "Start a new thread in T3 Code to use them."
+  # T3 Code reads PATH and the agents' settings only when it starts.
+  if [ "$OS" = "mac" ]; then
+    say "Quit T3 Code with Command and Q, open it again, then start a new thread to use them."
+  else
+    say "Quit T3 Code, open it again, then start a new thread to use them."
+  fi
 }
 
 cmd_update() {
@@ -618,6 +804,7 @@ cmd_update() {
   link_all
   remove_old_layout
   run_tools update || true
+  refresh_team_proxy
 }
 
 cmd_uninstall() {
@@ -631,6 +818,12 @@ cmd_uninstall() {
   if [ -d "$SNAPSHOT" ] && ! run_tools remove; then
     say ""
     say "Couldn't remove every tool, so $BASE stays for another try. The reason is above."
+    say "Run the uninstall command again, or ask IT."
+    exit 1
+  fi
+  if ! undo_team_proxy; then
+    say ""
+    say "Couldn't disconnect the agents from the BacAlt team proxy, so $BASE stays for another try. The reason is above."
     say "Run the uninstall command again, or ask IT."
     exit 1
   fi
