@@ -271,7 +271,7 @@ try {
   Set-Content -LiteralPath (Join-Path $fsDir 'setup.ps1') -Value @(
     'param([switch]$Undo, [switch]$NoInstall)',
     '$a = @(); if ($Undo) { $a += "-Undo" }; if ($NoInstall) { $a += "-NoInstall" }',
-    '$line = "fairshare args=$($a -join " ") url=$env:FAIRSHARE_URL key=$env:FAIRSHARE_KEY model=$env:FAIRSHARE_AGY_MODEL models=$env:FAIRSHARE_AGY_MODELS"',
+    '$line = "fairshare args=$($a -join " ") url=$env:FAIRSHARE_URL key=$env:FAIRSHARE_KEY model=$env:FAIRSHARE_AGY_MODEL models=$env:FAIRSHARE_AGY_MODELS t3=$env:FAIRSHARE_ENABLE_T3_ANTIGRAVITY"',
     'Add-Content -LiteralPath (Join-Path $env:BACALT_HOME "fake-tools.log") -Value $line',
     '# The real setup.ps1 catches its errors and sets $LASTEXITCODE, without exit.',
     'if ($env:FAKE_FS_FAIL) { try { throw "failed on purpose" } catch { Write-Host "fairshare setup: failed on purpose"; $global:LASTEXITCODE = 1 }; return }',
@@ -303,6 +303,8 @@ try {
     $lines = @(Get-Content -LiteralPath (Get-ToolsLog))
     Check 'setup runs Fair Share before the tools' { $lines[0].StartsWith('fairshare args= ') -and $lines[1].StartsWith('update ') }
     Check "Fair Share gets the key, the proxy's public address and the agy models" { Test-ToolsLogged "fairshare args= url=http://127.0.0.1:$port key=sk-team-good model=Gemini 4 Hydrogen (High) models=claude-opus-5-5 gpt-6.1-sol" }
+    Check 'Fair Share turns Antigravity on in T3 Code' { Test-ToolsLogged 'gpt-6.1-sol t3=1' }
+    Check 'setup says to open T3 Code once' { $out -match "T3 Code hasn't been opened on this PC yet" }
     Check 'Fair Share runs once on Windows' { @($lines | Where-Object { $_.StartsWith('fairshare') }).Count -eq 1 }
     Check 'setup records the Fair Share version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV13 }
     Check 'setup leaves no temporary Fair Share files' { -not (Get-ChildItem -LiteralPath $Base -Force -Filter '.fairshare.*') }
@@ -310,6 +312,24 @@ try {
     Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
     $null = Invoke-Saved 'update'
     Check 'the hourly update leaves Fair Share alone while its version stays' { -not (Test-ToolsLogged 'fairshare args') }
+
+    $t3Home = Join-Path $env:BACALT_HOME '.t3'
+    New-Item -ItemType Directory -Force -Path (Join-Path $t3Home 'userdata') | Out-Null
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update reruns Fair Share once T3 Code has been opened' { Test-ToolsLogged 'fairshare args=-NoInstall ' }
+    Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update runs it only once for that' { -not (Test-ToolsLogged 'fairshare args') }
+    New-Item -ItemType Directory -Force -Path (Join-Path $t3Home 'caches') | Out-Null
+    $cache = Join-Path $t3Home 'caches\antigravity.json'
+    Set-Content -LiteralPath $cache -Value '{"status":"ready","checkedAt":"2026-12-21T20:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}'
+    $null = Invoke-Saved 'update'
+    Check "the hourly update reruns Fair Share once T3 Code lists Antigravity's models" { Test-ToolsLogged 'fairshare args=-NoInstall ' }
+    Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
+    # T3 Code rewrites the cache on every check, with a new time in it.
+    Set-Content -LiteralPath $cache -Value '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}'
+    $null = Invoke-Saved 'update'
+    Check 'the hourly update leaves Fair Share alone while that list stays the same' { -not (Test-ToolsLogged 'fairshare args') }
 
     Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14
     $null = Invoke-Saved 'update'

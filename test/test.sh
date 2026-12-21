@@ -195,7 +195,7 @@ PORT="$(cat "$TMP/proxy/port")"
 # real one does.
 cat >"$TMP/fairshare/setup.sh" <<'FAKE'
 #!/bin/sh
-printf 'fairshare args=%s url=%s key=%s model=%s models=%s rtk=%s\n' "$*" "$FAIRSHARE_URL" "$FAIRSHARE_KEY" "$FAIRSHARE_AGY_MODEL" "$FAIRSHARE_AGY_MODELS" "$(command -v rtk || true)" >>"$HOME/fake-tools.log"
+printf 'fairshare args=%s url=%s key=%s model=%s models=%s t3=%s rtk=%s\n' "$*" "$FAIRSHARE_URL" "$FAIRSHARE_KEY" "$FAIRSHARE_AGY_MODEL" "$FAIRSHARE_AGY_MODELS" "${FAIRSHARE_ENABLE_T3_ANTIGRAVITY:-}" "$(command -v rtk || true)" >>"$HOME/fake-tools.log"
 [ -z "${FAKE_FS_FAIL:-}" ] || { echo "fairshare setup: failed on purpose" >&2; exit 1; }
 case "${1:-}" in
   --undo) rm -rf "$HOME/.config/fairshare" ;;
@@ -220,6 +220,8 @@ FAIRSHARE_KEY=sk-team-good FAKE_TOOLS_RTK=1 "${FS[@]}" bash "$SELF" setup >"$TMP
 check "setup runs Fair Share before the tools" equals "$(head -n 2 "$TOOLS_LOG" | cut -d' ' -f1 | tr '\n' ' ')" "fairshare update "
 check "Fair Share gets the key and the proxy's public address" logged "^fairshare args= url=http://127.0.0.1:$PORT key=sk-team-good "
 check "Fair Share gets the agy models" logged "model=Gemini 4 Hydrogen (High) models=claude-opus-5-5 gpt-6.1-sol "
+check "Fair Share turns Antigravity on in T3 Code" logged "^fairshare args= .* t3=1 "
+check "setup says to open T3 Code once" grep -q "T3 Code hasn't been opened on this computer yet" "$TMP/fs.log"
 # install.sh puts these folders on PATH, so a computer with rtk in one of
 # them needs no second run.
 if PATH="/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin:$PATH" command -v rtk >/dev/null 2>&1; then
@@ -238,6 +240,22 @@ check "setup again runs Fair Share once" equals "$(grep -c '^fairshare' "$TOOLS_
 : >"$TOOLS_LOG"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-update.log" 2>&1
 check "the hourly update leaves Fair Share alone while its version stays" not_logged "^fairshare"
+
+mkdir -p "$HOME/.t3/userdata"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-t3.log" 2>&1
+check "the hourly update reruns Fair Share once T3 Code has been opened" logged "^fairshare args=--no-install "
+: >"$TOOLS_LOG"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-t3-again.log" 2>&1
+check "the hourly update runs it only once for that" not_logged "^fairshare"
+mkdir -p "$HOME/.t3/caches"
+echo '{"status":"ready","checkedAt":"2026-12-21T20:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}' >"$HOME/.t3/caches/antigravity.json"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-cache.log" 2>&1
+check "the hourly update reruns Fair Share once T3 Code lists Antigravity's models" logged "^fairshare args=--no-install "
+: >"$TOOLS_LOG"
+# T3 Code rewrites the cache on every check, with a new time in it.
+echo '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}' >"$HOME/.t3/caches/antigravity.json"
+"${FS[@]}" bash "$SELF" update >"$TMP/fs-cache-same.log" 2>&1
+check "the hourly update leaves Fair Share alone while that list stays the same" not_logged "^fairshare"
 
 echo "$FS_V14" >"$TMP/proxy/scripts"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-moved.log" 2>&1
