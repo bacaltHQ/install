@@ -671,7 +671,7 @@ setup_team_proxy() {
     say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT."
     return 1
   fi
-  printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE"
+  printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE" || return 1
   FS_RAN="$scripts"
 }
 
