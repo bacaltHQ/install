@@ -102,7 +102,10 @@ function Invoke-Piped {
 # for update, and returns its exit code.
 function Invoke-Saved([string]$Mode) {
   $saved = Join-Path $env:BACALT_HOME '.bacalt\install.ps1'
-  $extra = if ($Mode -eq 'update') { @('background') } else { @() }
+  # Build an array by assignment. An if statement unwraps it to a string, and
+  # splatting a string passes each character as its own argument.
+  $extra = @()
+  if ($Mode -eq 'update') { $extra = @('background') }
   & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $saved $Mode @extra *> $null
   return $LASTEXITCODE
 }
