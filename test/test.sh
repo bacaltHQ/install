@@ -248,11 +248,12 @@ check "the hourly update reruns Fair Share once T3 Code has been opened" logged 
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-t3-again.log" 2>&1
 check "the hourly update runs it only once for that" not_logged "^fairshare"
 mkdir -p "$HOME/.t3/caches"
-echo '{"models":["gemini-4-hydrogen"]}' >"$HOME/.t3/caches/antigravity.json"
+echo '{"status":"ready","checkedAt":"2026-12-21T20:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}' >"$HOME/.t3/caches/antigravity.json"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-cache.log" 2>&1
 check "the hourly update reruns Fair Share once T3 Code lists Antigravity's models" logged "^fairshare args=--no-install "
 : >"$TOOLS_LOG"
-touch "$HOME/.t3/caches/antigravity.json"
+# T3 Code rewrites the cache on every check, with a new time in it.
+echo '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}' >"$HOME/.t3/caches/antigravity.json"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-cache-same.log" 2>&1
 check "the hourly update leaves Fair Share alone while that list stays the same" not_logged "^fairshare"
 

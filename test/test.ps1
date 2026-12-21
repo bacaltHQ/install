@@ -322,11 +322,12 @@ try {
     Check 'the hourly update runs it only once for that' { -not (Test-ToolsLogged 'fairshare args') }
     New-Item -ItemType Directory -Force -Path (Join-Path $t3Home 'caches') | Out-Null
     $cache = Join-Path $t3Home 'caches\antigravity.json'
-    Set-Content -LiteralPath $cache -Value '{"models":["gemini-4-hydrogen"]}'
+    Set-Content -LiteralPath $cache -Value '{"status":"ready","checkedAt":"2026-12-21T20:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}'
     $null = Invoke-Saved 'update'
     Check "the hourly update reruns Fair Share once T3 Code lists Antigravity's models" { Test-ToolsLogged 'fairshare args=-NoInstall ' }
     Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
-    (Get-Item -LiteralPath $cache).LastWriteTime = Get-Date
+    # T3 Code rewrites the cache on every check, with a new time in it.
+    Set-Content -LiteralPath $cache -Value '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug":"gemini-4-neon","name":"Gemini 4 Neon"},{"slug":"gemini-4-hydrogen","name":"Gemini 4 Hydrogen"}]}'
     $null = Invoke-Saved 'update'
     Check 'the hourly update leaves Fair Share alone while that list stays the same' { -not (Test-ToolsLogged 'fairshare args') }
 

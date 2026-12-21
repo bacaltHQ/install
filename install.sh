@@ -638,18 +638,19 @@ fs_run() {
 }
 
 # What Fair Share's setup found of T3 Code: "none" before T3 Code has been
-# opened, "nocache" before it has listed Antigravity's models, then a
-# fingerprint of that list. Fair Share sets up T3 Code's Antigravity only once
-# T3 Code exists, and hides the models the proxy doesn't serve only once T3
-# Code has listed them, so a change here calls for another run.
+# opened, then the Gemini models T3 Code has listed for Antigravity. Fair Share
+# sets up T3 Code's Antigravity only once T3 Code exists, and hides the models
+# the proxy doesn't serve only once T3 Code has listed them, so a change here
+# calls for another run. T3 Code rewrites that cache on every check, with new
+# times in it, so only the models count, read the way Fair Share reads them.
 t3_state() {
+  local models
   if [ ! -d "$T3_HOME/userdata" ]; then
     echo none
-  elif [ -f "$T3_HOME/caches/antigravity.json" ]; then
-    sha256_of "$T3_HOME/caches/antigravity.json"
-  else
-    echo nocache
+    return 0
   fi
+  models="$(grep -o '"slug"[[:space:]]*:[[:space:]]*"gemini-[A-Za-z0-9._-]*"' "$T3_HOME/caches/antigravity.json" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' | LC_ALL=C sort -u | tr '\n' ' ' || true)"
+  echo "models: ${models:-none}"
 }
 
 # Connects the agents to the team proxy during setup. When it can't, it says

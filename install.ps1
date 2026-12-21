@@ -74,7 +74,10 @@
   $FsDir = Join-Path $UserHome '.config\fairshare'
   $FsScriptsFile = Join-Path $Base 'fairshare-scripts'
   $FsT3File = Join-Path $Base 'fairshare-t3'
-  $T3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $UserHome '.t3' }
+  # Fair Share's setup.ps1 looks in %USERPROFILE%\.t3, and Windows PowerShell's
+  # $HOME can point somewhere else. BACALT_HOME is for the tests.
+  $T3Base = if ($env:BACALT_HOME) { $env:BACALT_HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+  $T3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $T3Base '.t3' }
   $FsScriptsPattern = '^https://raw\.githubusercontent\.com/isinghmitesh/cli-proxy-plugins/fairshare-v[0-9]+\.[0-9]+\.[0-9]+/fairshare/$'
 
   # Shared state. A hashtable, so functions can write to it without scope tricks.
@@ -647,15 +650,19 @@
   }
 
   # What Fair Share's setup found of T3 Code: 'none' before T3 Code has been
-  # opened, 'nocache' before it has listed Antigravity's models, then a
-  # fingerprint of that list. Fair Share sets up T3 Code's Antigravity only
-  # once T3 Code exists, and hides the models the proxy doesn't serve only once
-  # T3 Code has listed them, so a change here calls for another run.
+  # opened, then the Gemini models T3 Code has listed for Antigravity. Fair
+  # Share sets up T3 Code's Antigravity only once T3 Code exists, and hides the
+  # models the proxy doesn't serve only once T3 Code has listed them, so a
+  # change here calls for another run. T3 Code rewrites that cache on every
+  # check, with new times in it, so only the models count, read the way Fair
+  # Share reads them.
   function Get-T3State {
     if (-not (Test-Path -LiteralPath (Join-Path $T3Home 'userdata'))) { return 'none' }
-    $cache = Join-Path $T3Home 'caches\antigravity.json'
-    if (Test-Path -LiteralPath $cache) { return (Get-FileHash -LiteralPath $cache).Hash.ToLower() }
-    return 'nocache'
+    $text = [string](Get-Content -LiteralPath (Join-Path $T3Home 'caches\antigravity.json') -Raw -ErrorAction SilentlyContinue)
+    $models = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($m in [regex]::Matches($text, '"slug"\s*:\s*"(gemini-[A-Za-z0-9._-]*)"')) { [void]$models.Add($m.Groups[1].Value) }
+    if ($models.Count -eq 0) { return 'models: none' }
+    return 'models: ' + (@($models) -join ' ')
   }
 
   # The vendor installers add the agents to the user PATH, which this process
@@ -720,8 +727,8 @@
     $scripts = Get-FsScriptsUrl
     if (-not $scripts) { return }
     $t3 = Get-T3State
-    $savedT3 = if (Test-Path -LiteralPath $FsT3File) { (Get-Content -LiteralPath $FsT3File -Raw).Trim() } else { '' }
-    if ($scripts -eq (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim() -and $t3 -eq $savedT3) { return }
+    $savedT3 = ([string](Get-Content -LiteralPath $FsT3File -Raw -ErrorAction SilentlyContinue)).Trim()
+    if ($scripts -eq ([string](Get-Content -LiteralPath $FsScriptsFile -Raw)).Trim() -and $t3 -eq $savedT3) { return }
     if ((Get-FsSettings) -ne 0) { return }
     $tag = ($scripts.TrimEnd('/') -split '/')[-2]
     if (Invoke-FairShare $scripts '-NoInstall') {
