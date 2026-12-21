@@ -749,9 +749,11 @@
       Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $atLogOn) -Settings $settings -Principal $principal -Description 'Downloads the latest BacAlt skills and tools every hour.' -Force -ErrorAction Stop | Out-Null
     } catch {
       # A setup run in PowerShell as administrator makes a task that a normal
-      # setup can't change. If it already runs this same command, it stays.
-      $existing = @(Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | ForEach-Object { $_.Actions })
-      if ($existing.Count -eq 1 -and $existing[0].Execute -eq $action.Execute -and $existing[0].Arguments -eq $action.Arguments) { return }
+      # setup can't change. If it's on, has its triggers and already runs this
+      # same command, it stays.
+      $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Select-Object -First 1
+      $actions = @(if ($task) { $task.Actions })
+      if ($task -and $task.State -ne 'Disabled' -and @($task.Triggers).Count -gt 0 -and $actions.Count -eq 1 -and $actions[0].Execute -eq $action.Execute -and $actions[0].Arguments -eq $action.Arguments) { return }
       throw
     }
   }
