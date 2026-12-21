@@ -169,3 +169,6 @@ if ($Failed) {
   exit 1
 }
 Write-Host 'All tests passed.'
+# The cleanup's reg.exe delete fails when LoginURL is already gone, and
+# GitHub Actions would report its exit code as the test's.
+exit 0
