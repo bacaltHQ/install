@@ -24,7 +24,9 @@
 # %USERPROFILE%\.claude\skills (Claude Code) and %USERPROFILE%\.agents\skills
 # (Codex), which T3 Code reads. Then the snapshot's scripts\tools\main.mjs
 # installs and checks the tools listed in its tools\tools.json. A scheduled task
-# runs update every hour and at sign-in. No step needs admin rights or git.
+# runs update every hour and at sign-in. No step needs git. Only one needs admin
+# rights: setup installs the Microsoft Visual C++ runtime if it's missing, and
+# Windows asks for permission once.
 #
 # This script runs two ways: piped into Invoke-Expression, where it has no file
 # and must never call exit, and as a file from the scheduled task.
@@ -406,6 +408,48 @@
     }
   }
 
+  # True when the Microsoft Visual C++ runtime (2015 to 2022, x64) is installed.
+  # rtk.exe needs it, and a fresh Windows doesn't have it. The registry key is
+  # the check Microsoft documents for the redistributable.
+  function Test-VcRuntime {
+    foreach ($key in @('HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\X64',
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\VisualStudio\14.0\VC\Runtimes\X64')) {
+      $item = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+      if ($item -and $item.Installed -eq 1) { return $true }
+    }
+    return $false
+  }
+
+  # Installs the Visual C++ runtime if it's missing. It needs admin rights, so
+  # Windows asks once. If the person says no, setup goes on and the tools check
+  # reports that rtk can't run. Only setup calls this, never the hourly task.
+  function Install-VcRuntime {
+    if ($ArchiveDir -or $env:BACALT_SKIP_TOOLS -or (Test-VcRuntime)) { return }
+    Write-Host ''
+    Write-Host 'One of the tools, rtk, needs the Microsoft Visual C++ runtime, which this PC'
+    Write-Host "doesn't have yet. Windows asks for permission to install it: click Yes."
+    $tmp = New-TempDir '.vcredist.'
+    try {
+      $exe = Join-Path $tmp 'vc_redist.x64.exe'
+      Invoke-WebRequest -UseBasicParsing -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $exe
+      $signature = Get-AuthenticodeSignature -LiteralPath $exe
+      if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw "the download isn't signed by Microsoft"
+      }
+      $process = Start-Process -FilePath $exe -ArgumentList '/install /quiet /norestart' -Verb RunAs -Wait -PassThru
+      # 1638 means a newer version is already installed. 3010 means it works
+      # after the next restart.
+      if (@(0, 1638, 3010) -notcontains $process.ExitCode) { throw "the installer stopped with code $($process.ExitCode)" }
+      Write-Host 'Installed the Microsoft Visual C++ runtime.'
+    } catch {
+      $reason = $_.Exception.Message
+      if ($_.Exception -is [ComponentModel.Win32Exception] -and $_.Exception.NativeErrorCode -eq 1223) { $reason = 'permission was declined' }
+      Write-Host "WARNING: couldn't install the Microsoft Visual C++ runtime ($reason), so rtk stays off. Everything else works. To try again, run the install command again." -ForegroundColor Yellow
+    } finally {
+      Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
+    }
+  }
+
   # Runs the snapshot's scripts\tools\main.mjs: update, repair, check or remove.
   function Invoke-Tools([string]$Command) {
     if ($env:BACALT_SKIP_TOOLS) { return $true }
@@ -504,6 +548,7 @@
 
     Sync-Link -ShowSkipped
     Remove-OldLayout -Setup
+    Install-VcRuntime
     $toolsOk = Invoke-Tools 'update'
 
     $scheduled = $true
