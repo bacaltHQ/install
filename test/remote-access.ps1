@@ -23,7 +23,8 @@ $Script = Join-Path $Root 'remote-access.ps1'
 $TempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
 $Tmp = Join-Path $TempBase ('bacalt-ra-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Path $Tmp | Out-Null
-$env:BACALT_SSH_FROM = '127.0.0.1/32,::1/128'
+# Windows Firewall rejects ::1 in a rule, so the test allows IPv4 loopback only.
+$env:BACALT_SSH_FROM = '127.0.0.1/32'
 $Config = Join-Path $env:ProgramData 'ssh\sshd_config'
 $Failed = $false
 
@@ -71,10 +72,10 @@ function Find-OpenSsh([string]$Name) {
   return (Get-Command $Name).Source
 }
 
-function Invoke-Login([string]$Key, [string]$Command) {
+function Invoke-Login([string]$Key, [string]$Command, [string]$Address = '127.0.0.1') {
   return (Invoke-Quiet (Find-OpenSsh 'ssh.exe') @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
       '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=10', '-o', 'LogLevel=ERROR',
-      'bacalt-admin@127.0.0.1', $Command))
+      "bacalt-admin@$Address", $Command))
 }
 
 # The setting sshd uses for this user and address, in lower case.
@@ -127,14 +128,29 @@ try {
   $groups = Invoke-Login (Join-Path $Tmp 'key1') 'whoami /groups'
   Check 'bacalt-admin is an elevated administrator' { ($groups.Text -split "`n" | Where-Object { $_ -match 'S-1-5-32-544' -and $_ -match 'Enabled group' }).Count -eq 1 }
   Check "another key can't sign in" { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
-  Check 'the key works from an allowed address' { (Get-Setting 'bacalt-admin' '127.0.0.1' 'pubkeyauthentication') -eq 'yes' }
-  Check "the key file is BacAlt's own" { (Get-Setting 'bacalt-admin' '127.0.0.1' 'authorizedkeysfile') -match 'bacalt_authorized_keys$' }
-  Check "keys don't work from other addresses" { (Get-Setting 'bacalt-admin' '192.0.2.10' 'pubkeyauthentication') -eq 'no' }
+  # sshd -T can't look up another account's groups on Windows, so these sign
+  # in for real. A connection to this PC's own network address comes from that
+  # address, not from 127.0.0.1, and Windows Firewall doesn't filter it.
+  $lan = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1).IPAddress
+  $outside = Invoke-Login (Join-Path $Tmp 'key1') 'whoami' $lan
+  Write-Host "  signing in from $lan said: $($outside.Text)"
+  # sshd answering with a refusal, not a firewall timeout, shows its own
+  # address rule did it.
+  Check "sshd refuses the key from another address" { $outside.Code -ne 0 -and $outside.Text -match 'Permission denied|authentication methods' }
+  Check "the key isn't valid for other administrator accounts" {
+    $adminKeys = Join-Path $env:ProgramData 'ssh\administrators_authorized_keys'
+    -not (Test-Path -LiteralPath $adminKeys) -or -not ((Get-Content -LiteralPath $adminKeys -Raw) -match [regex]::Escape(($Key1 -split ' ')[1]))
+  }
   Check 'passwords are off for other accounts' { (Get-Setting $Me '192.0.2.10' 'passwordauthentication') -eq 'no' }
   Check "OpenSSH's open rule is off" { -not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' }) }
   Check 'the BacAlt rule allows only the given addresses' {
     $filter = Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' | Get-NetFirewallAddressFilter
-    (@($filter.RemoteAddress) -join ',') -match '127\.0\.0\.1' -and (@($filter.RemoteAddress) -join ',') -notmatch 'Any'
+    (@($filter.RemoteAddress) -join ',') -eq '127.0.0.1'
+  }
+  Check 'a firewall rule Windows rejects stops the script' {
+    $env:BACALT_SSH_FROM = '::1/128'
+    try { $bad = Invoke-RemoteAccess on $Key1 } finally { $env:BACALT_SSH_FROM = '127.0.0.1/32' }
+    $script:Code -eq 1 -and $bad -match 'Remote access stopped' -and $bad -notmatch 'Remote access is on'
   }
   Check 'the key file is locked to Administrators and SYSTEM' {
     $acl = Get-Acl -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')
@@ -156,6 +172,7 @@ try {
   Check "off says it's off" { $script:Code -eq 0 -and $out -match 'Remote access is off\.' }
   Check 'the key no longer signs in' { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
   Check 'the account is gone' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
+  Check "the account's folder is gone" { -not (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'Users\bacalt-admin')) }
   Check 'the key file is gone' { -not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')) }
   Check 'the BacAlt rule is gone' { -not (Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' -ErrorAction SilentlyContinue) }
   Check "OpenSSH's rule is back to how it was" {

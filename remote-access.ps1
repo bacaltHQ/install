@@ -239,12 +239,18 @@
     Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like "*\$Account" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Remove-LocalUser -Name $Account
     $userProfile = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }
-    if ($userProfile) {
+    # Windows can keep the profile loaded for a few seconds after the last
+    # session ends.
+    for ($try = 1; $userProfile -and $try -le 5; $try++) {
       try {
-        $userProfile | Remove-CimInstance
+        $userProfile | Remove-CimInstance -ErrorAction Stop
+        $userProfile = $null
       } catch {
-        Write-Host "The account is gone, but Windows kept its folder $($userProfile.LocalPath). Delete it after a restart."
+        Start-Sleep -Seconds 3
       }
+    }
+    if ($userProfile) {
+      Write-Host "The account is gone, but Windows kept its folder $($userProfile.LocalPath). Delete it after a restart."
     }
   }
 
@@ -292,9 +298,11 @@
       New-Item -Path $ShellKey -Force | Out-Null
       New-ItemProperty -Path $ShellKey -Name DefaultShell -PropertyType String -Force -Value (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') | Out-Null
     }
-    Get-NetFirewallRule -Name $OpenSshRule -ErrorAction SilentlyContinue | Disable-NetFirewallRule
-    Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -Name $RuleName -DisplayName 'SSH from the BacAlt network only' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress $Ranges -Action Allow -Profile Any | Out-Null
+    # The firewall commands come from a module that ignores this script's
+    # $ErrorActionPreference, so each one says Stop itself.
+    Get-NetFirewallRule -Name $OpenSshRule -ErrorAction SilentlyContinue | Disable-NetFirewallRule -ErrorAction Stop
+    Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+    New-NetFirewallRule -Name $RuleName -DisplayName 'SSH from the BacAlt network only' -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress $Ranges -Action Allow -Profile Any -ErrorAction Stop | Out-Null
     Restart-Service -Name sshd
 
     $name = $env:COMPUTERNAME.ToLower()
@@ -316,8 +324,8 @@
     $saved = Read-State
     if ((Get-SshdService) -and (Test-Path -LiteralPath $Config)) { Write-Config 'off' }
     Remove-Item -LiteralPath $KeysFile -Force -ErrorAction SilentlyContinue
-    Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    if ($saved -and $saved.openSshRuleWasOn) { Get-NetFirewallRule -Name $OpenSshRule -ErrorAction SilentlyContinue | Enable-NetFirewallRule }
+    Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
+    if ($saved -and $saved.openSshRuleWasOn) { Get-NetFirewallRule -Name $OpenSshRule -ErrorAction SilentlyContinue | Enable-NetFirewallRule -ErrorAction Stop }
     if ($saved -and $saved.setShell) { Remove-ItemProperty -Path $ShellKey -Name DefaultShell -ErrorAction SilentlyContinue }
     Remove-Account
     if (Get-SshdService) {
