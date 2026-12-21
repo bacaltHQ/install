@@ -31,7 +31,7 @@ FAILED=0
 
 case "$(uname -s)" in
   Darwin) JOB_FILE="$HOME/Library/LaunchAgents/bio.bacalt.tooling-update.plist" ;;
-  *) JOB_FILE="$XDG_CONFIG_HOME/systemd/user/bacalt-tooling-update.timer" ;;
+  *) JOB_FILE="$XDG_CONFIG_HOME/systemd/user/bacalt-tooling-update.service" ;;
 esac
 
 pass() { printf 'ok    %s\n' "$1"; }
@@ -93,6 +93,8 @@ check "setup writes the hourly job" test -f "$JOB_FILE"
 check "the job runs the saved installer" grep -q "$SELF" "$JOB_FILE"
 if [ "$(uname -s)" = "Darwin" ]; then
   check "the launchd job file is valid" plutil -lint -s "$JOB_FILE"
+else
+  check "setup writes the hourly systemd timer" grep -q "OnUnitActiveSec=1h" "${JOB_FILE%.service}.timer"
 fi
 check "setup says what it installed" grep -q "Installed skills: alpha" "$TMP/setup.log"
 check "setup runs the tools' update" logged "^update installer=$SELF node=/"
@@ -159,6 +161,7 @@ check "uninstall removes taken from Codex" not_there "$HOME/.agents/skills/taken
 check "uninstall keeps the user's own skill" equals "$(cat "$HOME/.claude/skills/taken/SKILL.md")" mine
 check "uninstall removes ~/.bacalt" not_there "$BASE"
 check "uninstall removes the hourly job" not_there "$JOB_FILE"
+check "uninstall removes the hourly timer" not_there "${JOB_FILE%.service}.timer"
 
 if [ "${1:-}" = "real" ]; then
   : "${GH_TOKEN:?test/test.sh real needs GH_TOKEN}"
