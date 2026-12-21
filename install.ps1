@@ -227,14 +227,15 @@
   # gh 2.108 and later first writes a warning to stderr ("This token will
   # expire..."). Invoke-Native merges stderr into its output, and a header
   # holding that warning fails with "Specified value has invalid CRLF
-  # characters".
+  # characters". The warning comes back as an ErrorRecord and is dropped here:
+  # with 2>$null, Windows PowerShell 5.1 still writes it to a transcript.
   function Get-GhToken {
     $gh = Get-Gh
     if (-not $gh) { return $null }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-      $lines = @(& $gh auth token --hostname github.com 2>$null)
+      $lines = @(& $gh auth token --hostname github.com 2>&1 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] })
       if ($LASTEXITCODE -ne 0) { return $null }
       return (@($lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\S+$' }) | Select-Object -Last 1)
     } catch {
@@ -744,7 +745,17 @@
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $atLogOn) -Settings $settings -Principal $principal -Description 'Downloads the latest BacAlt skills and tools every hour.' -Force -ErrorAction Stop | Out-Null
+    try {
+      Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $atLogOn) -Settings $settings -Principal $principal -Description 'Downloads the latest BacAlt skills and tools every hour.' -Force -ErrorAction Stop | Out-Null
+    } catch {
+      # A setup run in PowerShell as administrator makes a task that a normal
+      # setup can't change. If it's on, has its triggers and already runs this
+      # same command, it stays.
+      $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Select-Object -First 1
+      $actions = @(if ($task) { $task.Actions })
+      if ($task -and $task.State -ne 'Disabled' -and @($task.Triggers).Count -gt 0 -and $actions.Count -eq 1 -and $actions[0].Execute -eq $action.Execute -and $actions[0].Arguments -eq $action.Arguments) { return }
+      throw
+    }
   }
 
   function Invoke-Setup {
