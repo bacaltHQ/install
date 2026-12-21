@@ -66,7 +66,7 @@ On Linux, run `sudo tailscale logout`.
 
 Skills teach the AI agents in T3 Code how BacAlt does certain tasks. Tools help the agents work with less noise, for example by reading Word and PDF files as short text, searching PubMed and keeping long command output out of the chat. One command installs both for Claude Code and Codex. After that, your computer downloads new and changed skills and tools every hour without asking.
 
-You don't need admin rights, git or anything else installed first.
+You don't need git or anything else installed first. On a Mac or Linux computer you don't need admin rights. On Windows, if the PC doesn't have the Microsoft Visual C++ runtime, Windows asks once for permission to install it, because one of the tools needs it. Click Yes. If you click No, everything else still installs.
 
 ### Before you start
 
