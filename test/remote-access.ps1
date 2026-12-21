@@ -113,6 +113,9 @@ try {
   Check 'a key with options stops' { $script:Code -eq 1 -and $out -match "isn't a public SSH key" }
   Check 'the bad key creates no account' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
   Check 'the bad key leaves sshd_config alone' { (Get-ConfigText) -eq $ConfigBefore }
+  $out = Invoke-RemoteAccess on 'ssh-ed25519 AAAA... name'
+  Check 'the example key stops' { $script:Code -eq 1 -and $out -match 'example key' }
+  Check 'the example key leaves sshd_config alone' { (Get-ConfigText) -eq $ConfigBefore }
   $out = Invoke-RemoteAccess on
   Check 'on without a key stops' { $script:Code -eq 1 -and $out -match 'at least one public SSH key' }
   $out = Invoke-RemoteAccess

@@ -151,6 +151,16 @@ write_config() {
   rm -f "$backup"
 }
 
+# Stops on the README's example key, which people paste unchanged.
+check_example() {
+  local key
+  for key in "$@"; do
+    case "$key" in
+      *'AAAA...'*) fail "this is the example key from the instructions, not a real one. Replace 'ssh-ed25519 AAAA... name' with the admin's public key: the one line from their .pub file, which starts with ssh-ed25519. Ask the admin to send it." ;;
+    esac
+  done
+}
+
 # Checks every key before anything changes, and shows each one's fingerprint.
 check_keys() {
   local key one
@@ -297,6 +307,7 @@ cmd_on() {
   for c in "${cidrs[@]}"; do
     [[ "$c" =~ $CIDR_RE ]] || fail "BACALT_SSH_FROM has '$c', which isn't an address range like 100.64.0.0/10."
   done
+  check_example "$@"
   check_keys "$@"
 
   # Remember how the SSH server was, once, so "off" can put it back.

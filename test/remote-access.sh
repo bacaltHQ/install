@@ -72,6 +72,10 @@ run on 'command="echo hi" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA'
 check "a key with options stops" equals "$?" 1
 check "the bad key leaves sshd_config alone" equals "$(config_hash)" "$CONFIG_BEFORE"
 check "the bad key creates no account" no_account
+run on 'ssh-ed25519 AAAA... name'
+check "the example key stops" equals "$?" 1
+check "the example key says it's the example" said "example key"
+check "the example key leaves sshd_config alone" equals "$(config_hash)" "$CONFIG_BEFORE"
 run on
 check "on without a key stops" equals "$?" 1
 
