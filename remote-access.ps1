@@ -241,16 +241,18 @@
     $userProfile = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }
     # Windows can keep the profile loaded for a few seconds after the last
     # session ends.
+    $reason = ''
     for ($try = 1; $userProfile -and $try -le 5; $try++) {
       try {
         $userProfile | Remove-CimInstance -ErrorAction Stop
         $userProfile = $null
       } catch {
+        $reason = $_.Exception.Message
         Start-Sleep -Seconds 3
       }
     }
     if ($userProfile) {
-      Write-Host "The account is gone, but Windows kept its folder $($userProfile.LocalPath). Delete it after a restart."
+      Write-Host "The account is gone, but Windows kept its folder $($userProfile.LocalPath) ($reason). Delete it after a restart."
     }
   }
 
@@ -327,15 +329,17 @@
     Get-NetFirewallRule -Name $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction Stop
     if ($saved -and $saved.openSshRuleWasOn) { Get-NetFirewallRule -Name $OpenSshRule -ErrorAction SilentlyContinue | Enable-NetFirewallRule -ErrorAction Stop }
     if ($saved -and $saved.setShell) { Remove-ItemProperty -Path $ShellKey -Name DefaultShell -ErrorAction SilentlyContinue }
-    Remove-Account
+    # sshd goes first, so it drops its hold on the account's sessions before
+    # the account and its folder are deleted.
     if (Get-SshdService) {
       if ($saved -and $saved.installedSshd) {
         Stop-Service -Name sshd -Force
         Set-Service -Name sshd -StartupType Disabled
       } elseif ((Get-SshdService).Status -eq 'Running') {
-        Restart-Service -Name sshd
+        Restart-Service -Name sshd -Force
       }
     }
+    Remove-Account
     Remove-Item -LiteralPath $StateFile -Force -ErrorAction SilentlyContinue
     Write-Host "Remote access is off. The $Account account, its keys and the SSH settings this script added are gone." -ForegroundColor Green
   }

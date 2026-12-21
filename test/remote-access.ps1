@@ -173,6 +173,10 @@ try {
   Check 'the key no longer signs in' { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
   Check 'the account is gone' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
   Check "the account's folder is gone" { -not (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'Users\bacalt-admin')) }
+  if (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'Users\bacalt-admin')) {
+    Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*\bacalt-admin' } | ForEach-Object { Write-Host "  profile $($_.SID) loaded=$($_.Loaded) refs=$($_.RefCount)" }
+    Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like '*bacalt-admin*' } | ForEach-Object { Write-Host "  process $($_.Name) $($_.Id) $($_.UserName)" }
+  }
   Check 'the key file is gone' { -not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')) }
   Check 'the BacAlt rule is gone' { -not (Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' -ErrorAction SilentlyContinue) }
   Check "OpenSSH's rule is back to how it was" {
