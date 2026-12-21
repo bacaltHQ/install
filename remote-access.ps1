@@ -176,6 +176,15 @@
     Remove-Item -LiteralPath $backup -Force
   }
 
+  # Stops on the README's example key, which people paste unchanged.
+  function Test-Example {
+    foreach ($key in $Keys) {
+      if ($key.Contains('AAAA...')) {
+        throw "this is the example key from the instructions, not a real one. Replace 'ssh-ed25519 AAAA... name' with the admin's public key: the one line from their .pub file, which starts with ssh-ed25519. Ask the admin to send it."
+      }
+    }
+  }
+
   # Checks every key before anything changes, and shows each one's fingerprint.
   function Test-Keys {
     $keygen = Get-KeygenExe
@@ -277,6 +286,7 @@
       if ($range -notmatch '^[0-9A-Fa-f:.]+/[0-9]{1,3}$') { throw "BACALT_SSH_FROM has '$range', which isn't an address range like 100.64.0.0/10." }
     }
     if ($Ranges.Count -eq 0) { throw 'BACALT_SSH_FROM is empty.' }
+    Test-Example
     Test-Keys
 
     # Remember how the PC was, once, so "off" can put it back.

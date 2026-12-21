@@ -51,10 +51,11 @@ switch ($args[0]) {
     $server = $args[1] -replace '^--login-server=', ''
     if (Test-Path -LiteralPath '__FAIL__') { exit 1 }
     'To authenticate, visit:'
-    ''
+    # Real tailscale writes to stderr, which reaches 5.1 as ErrorRecords.
+    Write-Error -Exception ([System.Management.Automation.RemoteException]::new('')) -ErrorAction Continue
     "`t$server/register/abc"
     Set-Content -LiteralPath '__STATE__' -Value "Running $server"
-    'Success.'
+    Write-Error -Exception ([System.Management.Automation.RemoteException]::new('Success.')) -ErrorAction Continue
   }
 }
 exit 0
@@ -119,6 +120,8 @@ try {
   Check 'it sets LoginURL' { (Get-Policy) -eq 'https://hs.bacalt.ai' }
   Check 'it signs in at hs.bacalt.ai' { Called 'login --login-server=https://hs.bacalt.ai --timeout=15m' }
   Check 'it shows the sign-in link' { Said 'https://hs.bacalt.ai/register/abc' }
+  Check 'it shows sign-in text from stderr' { Said 'Success.' }
+  Check "it doesn't print RemoteException" { -not (Said 'RemoteException') }
   Check 'it reports the machine name and address' { Said 'Done. This PC is on the BacAlt network as test-host (100.64.0.9).' }
 
   Write-Host '== setup again'

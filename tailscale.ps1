@@ -167,8 +167,14 @@
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
+      # Tailscale writes this text to stderr. Windows PowerShell 5.1 turns each
+      # stderr line into an ErrorRecord, and a blank one prints as its type name.
       & $Cli login "--login-server=$Server" '--timeout=15m' 2>&1 | ForEach-Object {
-        $line = "$_".Trim()
+        if ($_ -is [System.Management.Automation.ErrorRecord]) {
+          $line = "$($_.Exception.Message)".Trim()
+        } else {
+          $line = "$_".Trim()
+        }
         if ($line) { Write-Info $line }
         if (-not $State.Opened -and $line -match '^(https://\S+)') {
           $State.Opened = $true
