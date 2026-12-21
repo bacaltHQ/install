@@ -273,6 +273,8 @@ try {
     '$a = @(); if ($Undo) { $a += "-Undo" }; if ($NoInstall) { $a += "-NoInstall" }',
     '$line = "fairshare args=$($a -join " ") url=$env:FAIRSHARE_URL key=$env:FAIRSHARE_KEY model=$env:FAIRSHARE_AGY_MODEL models=$env:FAIRSHARE_AGY_MODELS"',
     'Add-Content -LiteralPath (Join-Path $env:BACALT_HOME "fake-tools.log") -Value $line',
+    '# The real setup.ps1 catches its errors and sets $LASTEXITCODE, without exit.',
+    'if ($env:FAKE_FS_FAIL) { try { throw "failed on purpose" } catch { Write-Host "fairshare setup: failed on purpose"; $global:LASTEXITCODE = 1 }; return }',
     '$dir = Join-Path $env:BACALT_HOME ".config\fairshare"',
     'if ($Undo) { Remove-Item -Recurse -Force -LiteralPath $dir -ErrorAction SilentlyContinue } else { New-Item -ItemType Directory -Force -Path $dir | Out-Null; Set-Content -LiteralPath (Join-Path $dir "setup-state") -Value "base=$env:FAIRSHARE_URL" }'
   )
@@ -315,17 +317,29 @@ try {
     Check 'the hourly update records the new version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
     Check 'the hourly update says so' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern 'Updated the BacAlt team proxy setup to fairshare-v0.14.0' -SimpleMatch -Quiet }
 
+    Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14.Replace('0.14.0', '0.15.0')
+    $env:FAKE_FS_FAIL = '1'
+    $null = Invoke-Saved 'update'
+    Remove-Item Env:FAKE_FS_FAIL
+    Check 'a failed hourly rerun keeps the old version for another try' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
+    Check 'a failed hourly rerun says it will retry' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern "Couldn't update the BacAlt team proxy setup" -SimpleMatch -Quiet }
+
     Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
     Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value 'https://example.com/isinghmitesh/cli-proxy-plugins/fairshare-v9.9.9/fairshare/'
     $null = Invoke-Saved 'update'
     Check 'the hourly update ignores scripts from anywhere else' { -not (Test-ToolsLogged 'fairshare args') }
 
+    $env:FAKE_FS_FAIL = '1'
+    $code = Invoke-Saved 'uninstall'
+    Remove-Item Env:FAKE_FS_FAIL
+    Check "uninstall fails when Fair Share's undo fails" { $code -eq 1 }
+    Check 'uninstall keeps .bacalt to undo Fair Share later' { Test-Path -LiteralPath (Join-Path $Base 'fairshare-scripts') }
     $null = Invoke-Saved 'uninstall'
     Check "uninstall undoes Fair Share's setup" { Test-ToolsLogged 'fairshare args=-Undo ' }
     Check 'uninstall removes .bacalt with the team proxy' { Test-Gone $Base }
   } finally {
     Stop-Process -Id $proxy.Id -Force -ErrorAction SilentlyContinue
-    Remove-Item Env:FAIRSHARE_URL, Env:FAIRSHARE_KEY, Env:BACALT_FAIRSHARE_SCRIPTS -ErrorAction SilentlyContinue
+    Remove-Item Env:FAIRSHARE_URL, Env:FAIRSHARE_KEY, Env:BACALT_FAIRSHARE_SCRIPTS, Env:FAKE_FS_FAIL -ErrorAction SilentlyContinue
     $env:BACALT_SKIP_FAIRSHARE = '1'
   }
 

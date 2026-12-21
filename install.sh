@@ -554,6 +554,7 @@ trim_log() {
 # runs it. ~/.bacalt/fairshare-scripts records that version.
 
 TEAM_KEY=""
+FS_RAN=""
 FS_URL="$PROXY"
 FS_AGY_MODEL=""
 FS_AGY_MODELS=""
@@ -600,7 +601,8 @@ fs_settings() {
   local body code
   FS_URL="$PROXY" FS_AGY_MODEL="" FS_AGY_MODELS=""
   body="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
-  code="$(curl -sS -m 20 -o "$body" -w '%{http_code}' -H "Authorization: Bearer $TEAM_KEY" -H 'X-Fairshare-Usage: 1' "$PROXY/v1/models" 2>/dev/null || true)"
+  # The key reaches curl on stdin, so it never shows in the process list.
+  code="$(printf 'Authorization: Bearer %s\n' "$TEAM_KEY" | curl -sS -m 20 -o "$body" -w '%{http_code}' -H @- -H 'X-Fairshare-Usage: 1' "$PROXY/v1/models" 2>/dev/null || true)"
   case "$code" in
     200) ;;
     401) rm -f "$body"; return 2 ;;
@@ -670,6 +672,7 @@ setup_team_proxy() {
     return 1
   fi
   printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE"
+  FS_RAN="$scripts"
 }
 
 # Runs Fair Share's setup again, installing nothing, once the proxy moves to a
@@ -693,13 +696,13 @@ refresh_team_proxy() {
 }
 
 # Removes what Fair Share's setup changed, if this installer ran it. The
-# agents stay installed.
+# agents stay installed. Returns 1 when that fails.
 undo_team_proxy() {
   local scripts
   [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] && [ -f "$FS_SCRIPTS_FILE" ] && [ -f "$FS_DIR/setup-state" ] || return 0
   scripts="$(cat "$FS_SCRIPTS_FILE")"
   printf '%s\n' "$scripts" | grep -qE "$FS_SCRIPTS_PATTERN" || return 0
-  fs_run "$scripts" --undo || say "WARNING: couldn't disconnect the agents from the BacAlt team proxy. The reason is above."
+  fs_run "$scripts" --undo
 }
 
 cmd_setup() {
@@ -736,8 +739,8 @@ cmd_setup() {
   run_tools update || tools_ok=0
   # Fair Share adds its savings report only when it finds rtk, which the tools
   # step may have just installed.
-  if [ "$proxy_ok" = 1 ] && [ -f "$FS_SCRIPTS_FILE" ] && [ "$had_rtk" = 0 ] && [ -x "$BIN/rtk" ]; then
-    fs_run "$(cat "$FS_SCRIPTS_FILE")" --no-install >/dev/null 2>&1 || true
+  if [ -n "$FS_RAN" ] && [ "$had_rtk" = 0 ] && [ -x "$BIN/rtk" ]; then
+    fs_run "$FS_RAN" --no-install >/dev/null 2>&1 || true
   fi
   schedule || scheduled=0
 
@@ -760,7 +763,12 @@ cmd_setup() {
   else
     say "WARNING: couldn't set up the hourly update. Run the command again, or ask IT."
   fi
-  say "Start a new thread in T3 Code to use them."
+  # T3 Code reads PATH and the agents' settings only when it starts.
+  if [ "$OS" = "mac" ]; then
+    say "Quit T3 Code with Command and Q, open it again, then start a new thread to use them."
+  else
+    say "Quit T3 Code, open it again, then start a new thread to use them."
+  fi
 }
 
 cmd_update() {
@@ -813,7 +821,12 @@ cmd_uninstall() {
     say "Run the uninstall command again, or ask IT."
     exit 1
   fi
-  undo_team_proxy
+  if ! undo_team_proxy; then
+    say ""
+    say "Couldn't disconnect the agents from the BacAlt team proxy, so $BASE stays for another try. The reason is above."
+    say "Run the uninstall command again, or ask IT."
+    exit 1
+  fi
   local target entry dest
   for target in "${TARGETS[@]}"; do
     for entry in "$target"/*; do

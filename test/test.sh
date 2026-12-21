@@ -196,6 +196,7 @@ PORT="$(cat "$TMP/proxy/port")"
 cat >"$TMP/fairshare/setup.sh" <<'FAKE'
 #!/bin/sh
 printf 'fairshare args=%s url=%s key=%s model=%s models=%s rtk=%s\n' "$*" "$FAIRSHARE_URL" "$FAIRSHARE_KEY" "$FAIRSHARE_AGY_MODEL" "$FAIRSHARE_AGY_MODELS" "$(command -v rtk || true)" >>"$HOME/fake-tools.log"
+[ -z "${FAKE_FS_FAIL:-}" ] || { echo "fairshare setup: failed on purpose" >&2; exit 1; }
 case "${1:-}" in
   --undo) rm -rf "$HOME/.config/fairshare" ;;
   *) mkdir -p "$HOME/.config/fairshare" && printf '%s' "$FAIRSHARE_KEY" >"$HOME/.config/fairshare/key" && echo "base=$FAIRSHARE_URL" >"$HOME/.config/fairshare/setup-state" ;;
@@ -244,11 +245,19 @@ check "the hourly update reruns Fair Share for a new version, installing nothing
 check "the hourly update records the new version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
 check "the hourly update says so" grep -q "Updated the BacAlt team proxy setup to fairshare-v0.14.0" "$TMP/fs-moved.log"
 
+echo "${FS_V14/0.14.0/0.15.0}" >"$TMP/proxy/scripts"
+FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" update >"$TMP/fs-failed.log" 2>&1
+check "a failed hourly rerun keeps the old version for another try" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
+check "a failed hourly rerun says it will retry" grep -q "Couldn't update the BacAlt team proxy setup" "$TMP/fs-failed.log"
+
 : >"$TOOLS_LOG"
 echo "https://example.com/isinghmitesh/cli-proxy-plugins/fairshare-v9.9.9/fairshare/" >"$TMP/proxy/scripts"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-elsewhere.log" 2>&1
 check "the hourly update ignores scripts from anywhere else" not_logged "^fairshare"
 
+FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" uninstall >"$TMP/fs-stuck.log" 2>&1 && stuck=0 || stuck=$?
+check "uninstall fails when Fair Share's undo fails" [ "$stuck" = 1 ]
+check "uninstall keeps ~/.bacalt to undo Fair Share later" test -f "$BASE/fairshare-scripts"
 "${FS[@]}" bash "$SELF" uninstall >"$TMP/fs-uninstall.log" 2>&1
 check "uninstall undoes Fair Share's setup" logged "^fairshare args=--undo "
 check "uninstall removes ~/.bacalt with the team proxy" not_there "$BASE"

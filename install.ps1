@@ -600,7 +600,8 @@
   # Downloads setup.ps1 from the scripts folder and runs it in its own
   # PowerShell, with -NoInstall or -Undo when given. The key and settings go in
   # FAIRSHARE_* variables, which setup.ps1 reads, so they stay off the command
-  # line.
+  # line. setup.ps1 reports a failure in $LASTEXITCODE, not with exit, and
+  # powershell -File would exit 0 then, so a -Command wrapper passes it on.
   function Invoke-FairShare([string]$Scripts, [string]$Switch = '') {
     $from = if ($env:BACALT_FAIRSHARE_SCRIPTS) { $env:BACALT_FAIRSHARE_SCRIPTS } else { $Scripts }
     New-Item -ItemType Directory -Force -Path $Base | Out-Null
@@ -623,16 +624,15 @@
       $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
       [Environment]::SetEnvironmentVariable($name, $vars[$name], 'Process')
     }
+    $command = "`$global:LASTEXITCODE = 0; & '" + $script.Replace("'", "''") + "' $Switch; exit `$LASTEXITCODE"
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
       if ($State.Background) {
-        $extra = @()
-        if ($Switch) { $extra = @($Switch) }
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script @extra 2>&1 | ForEach-Object { Write-Note "$_" }
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $command 2>&1 | ForEach-Object { Write-Note "$_" }
         return ($LASTEXITCODE -eq 0)
       }
-      $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" $Switch" -NoNewWindow -Wait -PassThru
+      $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$command`"" -NoNewWindow -Wait -PassThru
       return ($process.ExitCode -eq 0)
     } finally {
       $ErrorActionPreference = $previous
@@ -708,13 +708,14 @@
   }
 
   # Removes what Fair Share's setup changed, if this installer ran it. The
-  # agents stay installed.
+  # agents stay installed. Uninstall stops when that fails, so .bacalt stays
+  # for another try.
   function Disconnect-TeamProxy {
     if ($env:BACALT_SKIP_FAIRSHARE -or -not (Test-Path -LiteralPath $FsScriptsFile) -or -not (Test-Path -LiteralPath (Join-Path $FsDir 'setup-state'))) { return }
     $scripts = (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim()
     if ($scripts -cnotmatch $FsScriptsPattern) { return }
     if (-not (Invoke-FairShare $scripts '-Undo')) {
-      Write-Host "WARNING: couldn't disconnect the agents from the BacAlt team proxy. The reason is above." -ForegroundColor Yellow
+      throw "couldn't disconnect the agents from the BacAlt team proxy, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
     }
   }
 
@@ -800,7 +801,9 @@
     if ($scheduled) {
       Write-Host 'This PC checks for new and changed skills and tools every hour.'
     }
-    Write-Host 'Start a new thread in T3 Code to use them.'
+    # T3 Code reads PATH and the agents' settings only when it starts, and
+    # closing its last window quits it on Windows.
+    Write-Host 'Close T3 Code, open it again, then start a new thread to use them.'
   }
 
   function Invoke-Update {

@@ -93,7 +93,7 @@ You don't need git or anything else installed first. On a Mac or Linux computer 
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Command and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
 4. Terminal asks for your team key. Paste it with Command and V and press Return. It stays hidden as you paste. If you don't have it yet, press Return to skip, and run the command again once you do.
-5. Terminal says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
+5. Terminal says "Done" and lists the skills. Quit T3 Code with Command and Q, open it again, then start a new thread to use them.
 
 ### Install on Linux
 
@@ -110,7 +110,7 @@ Paste the Mac command into a terminal. If no browser opens, open [github.com/log
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Ctrl and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
 4. PowerShell asks for your team key. Paste it with Ctrl and V and press Enter. It stays hidden as you paste. If you don't have it yet, press Enter to skip, and run the command again once you do.
-5. PowerShell says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
+5. PowerShell says "Done" and lists the skills. Close T3 Code, open it again, then start a new thread to use them.
 
 ## Or let T3 Code do both steps
 
