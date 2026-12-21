@@ -152,6 +152,12 @@ check "a broken download keeps the skills" points_to "$HOME/.claude/skills/beta"
 check "a broken download keeps the commit" equals "$(cat "$BASE/tooling/.bacalt-sha")" bbbb
 check "a broken download says it will retry" grep -q "Couldn't download" "$TMP/broken.log"
 
+echo "== uninstall when a tool can't be removed"
+FAKE_TOOLS_FAIL=1 bash "$SELF" uninstall >"$TMP/stuck.log" 2>&1 && stuck=0 || stuck=$?
+check "uninstall fails when a tool can't be removed" [ "$stuck" = 1 ]
+check "uninstall keeps ~/.bacalt for another try" test -f "$SELF"
+check "uninstall says to try again" grep -q "Run the uninstall command again" "$TMP/stuck.log"
+
 echo "== uninstall"
 : >"$TOOLS_LOG"
 bash "$SELF" uninstall >/dev/null
@@ -163,6 +169,25 @@ check "uninstall removes ~/.bacalt" not_there "$BASE"
 check "uninstall removes the hourly job" not_there "$JOB_FILE"
 check "uninstall removes the hourly timer" not_there "${JOB_FILE%.service}.timer"
 
+echo "== first update of an old install, offline"
+export HOME="$TMP/oldhome"
+mkdir -p "$HOME/.bacalt/skills/skills/old" "$HOME/.claude/skills"
+cp "$ROOT/install.sh" "$HOME/.bacalt/install.sh"
+echo "v1" >"$HOME/.bacalt/skills/.bacalt-sha"
+printf -- '---\nname: old\ndescription: Old.\n---\n' >"$HOME/.bacalt/skills/skills/old/SKILL.md"
+ln -s "$HOME/.bacalt/skills/skills/old" "$HOME/.claude/skills/old"
+BACALT_ARCHIVE_DIR="$TMP/missing" bash "$HOME/.bacalt/install.sh" update >/dev/null 2>&1
+check "an offline first update keeps the old link" points_to "$HOME/.claude/skills/old" "$HOME/.bacalt/skills/skills/old"
+make_archive eeee old
+echo "not a tarball" >"$ARCHIVES/snapshot.tar.gz"
+bash "$HOME/.bacalt/install.sh" update >/dev/null 2>&1
+check "a failed first download keeps the old link" points_to "$HOME/.claude/skills/old" "$HOME/.bacalt/skills/skills/old"
+check "a failed first download keeps the old snapshot" test -f "$HOME/.bacalt/skills/skills/old/SKILL.md"
+make_archive eeee old
+bash "$HOME/.bacalt/install.sh" update >/dev/null 2>&1
+check "the first good update moves the link to the new snapshot" points_to "$HOME/.claude/skills/old" "$HOME/.bacalt/tooling/skills/old"
+check "the first good update removes the old snapshot" not_there "$HOME/.bacalt/skills"
+
 if [ "${1:-}" = "real" ]; then
   : "${GH_TOKEN:?test/test.sh real needs GH_TOKEN}"
 
@@ -171,6 +196,11 @@ if [ "${1:-}" = "real" ]; then
   TOOLS_LOG="$HOME/fake-tools.log"
   mkdir -p "$HOME"
   NODE_MINIMUM="99.0.0" make_archive dddd delta
+  # An older pinned runtime is already there, as after a version bump.
+  mkdir -p "$HOME/.bacalt/runtime/node-v1.0.0/bin"
+  printf '#!/bin/sh\necho v1.0.0\n' >"$HOME/.bacalt/runtime/node-v1.0.0/bin/node"
+  chmod +x "$HOME/.bacalt/runtime/node-v1.0.0/bin/node"
+  ln -s "$HOME/.bacalt/runtime/node-v1.0.0" "$HOME/.bacalt/runtime/node"
   BACALT_IGNORE_SYSTEM_NODE=1 bash "$ROOT/install.sh" >"$TMP/node.log" 2>&1 || true
   check "setup downloads Node.js $NODE_PIN" equals "$("$HOME/.bacalt/runtime/node/bin/node" --version 2>/dev/null)" "v$NODE_PIN"
   check "the tools run on the downloaded Node.js" logged "node=$HOME/.bacalt/runtime/node/bin/node version=v$NODE_PIN"

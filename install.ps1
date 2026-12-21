@@ -37,6 +37,9 @@
 
 & {
   $Mode = if ($args.Count -gt 0) { [string]$args[0] } else { 'setup' }
+  # The scheduled task runs `update background`. A person or agent running
+  # `bacalt update` sees the output instead of the log file getting it.
+  $InBackground = ($args.Count -gt 1 -and [string]$args[1] -eq 'background')
 
   $InstallerUrl = if ($env:BACALT_INSTALLER_URL) { $env:BACALT_INSTALLER_URL } else { 'https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1' }
   $Repo = if ($env:BACALT_REPO) { $env:BACALT_REPO } else { 'bacaltHQ/tooling' }
@@ -61,7 +64,7 @@
   )
 
   # Shared state. A hashtable, so functions can write to it without scope tricks.
-  $State = @{ Output = ''; Background = ($Mode -eq 'update') }
+  $State = @{ Output = ''; Background = ($Mode -eq 'update' -and $InBackground) }
 
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -303,7 +306,10 @@
 
       foreach ($entry in @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)) {
         $dest = Get-LinkTarget $entry.FullName
-        if ((Test-OurLink $dest) -and (-not (Test-InsideSkillsDir $dest) -or -not (Test-Path -LiteralPath $dest))) {
+        # A link into the first version's snapshot stays until this version's
+        # snapshot exists, so an offline PC keeps its skills.
+        $replaced = (Test-Path -LiteralPath $ShaFile) -and -not (Test-InsideSkillsDir $dest)
+        if ((Test-OurLink $dest) -and ($replaced -or -not (Test-Path -LiteralPath $dest))) {
           Remove-Link $entry.FullName
           Write-Note "Removed $($entry.Name) from $target"
         }
@@ -373,10 +379,20 @@
       }
       New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
       $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+      $unpackedOk = $true
       if (Test-Path -LiteralPath $tar) {
         & $tar -xf $zip -C $Runtime
+        $unpackedOk = ($LASTEXITCODE -eq 0)
       } else {
         Expand-Archive -LiteralPath $zip -DestinationPath $Runtime -Force
+      }
+      # The junction moves only to a Node.js that unpacked fully and runs, so a
+      # failed download never replaces a working one.
+      $unpacked = Join-Path $Runtime "$name\node.exe"
+      if (-not $unpackedOk -or -not (Test-Path -LiteralPath $unpacked) -or ((& $unpacked --version 2>$null) -ne "v$($spec.version)")) {
+        Remove-Item -Recurse -Force -LiteralPath (Join-Path $Runtime $name) -ErrorAction SilentlyContinue
+        Write-Note "Couldn't unpack Node.js $($spec.version)."
+        return $null
       }
       $link = Join-Path $Runtime 'node'
       if (Get-LinkTarget $link) { Remove-Link $link } elseif (Test-Path -LiteralPath $link) { Remove-Item -Recurse -Force -LiteralPath $link }
@@ -429,7 +445,7 @@
   # hourly update may be running as that task, and it runs this same script.
   function Remove-OldLayout([switch]$Setup) {
     $old = Join-Path $Base 'skills'
-    if (Test-Path -LiteralPath (Join-Path $old '.bacalt-sha')) {
+    if ((Test-Path -LiteralPath $ShaFile) -and (Test-Path -LiteralPath (Join-Path $old '.bacalt-sha'))) {
       Remove-Item -Recurse -Force -LiteralPath $old -ErrorAction SilentlyContinue
     }
     if ($Setup -and -not $env:BACALT_NO_SCHEDULE) {
@@ -439,7 +455,7 @@
 
   function Register-UpdateTask {
     if ($env:BACALT_NO_SCHEDULE) { return }
-    $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update"
+    $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update background"
 
     # conhost --headless runs the task without opening a window, even when
     # Windows Terminal is the default terminal. It exists from Windows 10 1809.
@@ -524,7 +540,11 @@
       Write-Note 'Updated the installer'
       $env:BACALT_REFRESHED = '1'
       try {
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update
+        if ($State.Background) {
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update background
+        } else {
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update
+        }
       } finally {
         Remove-Item Env:BACALT_REFRESHED -ErrorAction SilentlyContinue
       }
@@ -557,11 +577,10 @@
   function Invoke-Uninstall {
     if (-not $env:BACALT_NO_SCHEDULE) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
-    if (Test-Path -LiteralPath $Snapshot) {
-      if (-not (Invoke-Tools 'remove')) {
-        Write-Host "Couldn't remove every tool. Run the uninstall command again, or ask IT."
-      }
+    if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
+      throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
     }
     foreach ($target in $Targets) {
       foreach ($entry in @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)) {
@@ -592,7 +611,8 @@
       Write-Note "Update failed: $($_.Exception.Message)"
     } else {
       Write-Host ''
-      Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red
+      $label = if ($Mode -eq 'uninstall') { 'Uninstall stopped' } else { 'Setup stopped' }
+      Write-Host "${label}: $($_.Exception.Message)" -ForegroundColor Red
     }
   }
   # Only exit when running from a file. Under Invoke-Expression, exit would

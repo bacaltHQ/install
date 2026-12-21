@@ -262,7 +262,9 @@ link_all() {
       dest="$(link_target "$entry")"
       case "$dest" in
         "$BASE"/*/skills/*)
-          if [ ! -e "$dest" ] || [ "${dest#"$SKILLS_DIR"/}" = "$dest" ]; then
+          # A link into the first version's snapshot stays until this
+          # version's snapshot exists, so an offline machine keeps its skills.
+          if [ ! -e "$dest" ] || { [ -f "$SHA_FILE" ] && [ "${dest#"$SKILLS_DIR"/}" = "$dest" ]; }; then
             rm "$entry"
             say "Removed $(basename "$entry") from $target"
           fi
@@ -362,11 +364,18 @@ ensure_node() {
     return 1
   fi
   mkdir -p "$RUNTIME"
-  tar -xzf "$work/$name.tar.gz" -C "$RUNTIME"
+  # The runtime link moves only to a Node.js that unpacked and runs, so a
+  # failed download never replaces a working one.
+  if ! tar -xzf "$work/$name.tar.gz" -C "$RUNTIME" ||
+    ! "$RUNTIME/$name/bin/node" --version 2>/dev/null | grep -qx "v$version"; then
+    rm -rf "$work" "${RUNTIME:?}/$name"
+    say "Couldn't unpack Node.js $version."
+    return 1
+  fi
   rm -rf "$work"
-  ln -sfn "$RUNTIME/$name" "$RUNTIME/node.tmp"
-  mv -f "$RUNTIME/node.tmp" "$RUNTIME/node" 2>/dev/null || { rm -f "$RUNTIME/node"; mv "$RUNTIME/node.tmp" "$RUNTIME/node"; }
-  [ -x "$NODE" ]
+  # -n replaces the old link itself. mv would follow it into the old folder.
+  ln -sfn "$RUNTIME/$name" "$RUNTIME/node"
+  "$NODE" --version 2>/dev/null | grep -qx "v$version"
 }
 
 # Runs the snapshot's scripts/tools/main.mjs: update, repair, check or remove.
@@ -507,7 +516,7 @@ unschedule() {
 # this removes the rest. The old job stops only during setup, because the
 # hourly update may be running as that job, and it runs this same script.
 remove_old_layout() {
-  if [ -f "$BASE/skills/.bacalt-sha" ]; then
+  if [ -f "$SHA_FILE" ] && [ -f "$BASE/skills/.bacalt-sha" ]; then
     rm -rf "${BASE:?}/skills"
   fi
   if [ "${1:-}" = "setup" ] && [ "$OS" = "mac" ]; then
@@ -613,8 +622,17 @@ cmd_update() {
 
 cmd_uninstall() {
   unschedule
-  if [ -d "$SNAPSHOT" ]; then
-    run_tools remove || say "Couldn't remove every tool. Run the uninstall command again, or ask IT."
+  if [ "$OS" = "mac" ]; then
+    if [ -z "${BACALT_NO_SCHEDULE:-}" ]; then
+      launchctl bootout "gui/$(id -u)/bio.bacalt.skills-update" >/dev/null 2>&1 || true
+    fi
+    rm -f "$HOME/Library/LaunchAgents/bio.bacalt.skills-update.plist"
+  fi
+  if [ -d "$SNAPSHOT" ] && ! run_tools remove; then
+    say ""
+    say "Couldn't remove every tool, so $BASE stays for another try. The reason is above."
+    say "Run the uninstall command again, or ask IT."
+    exit 1
   fi
   local target entry dest
   for target in "${TARGETS[@]}"; do

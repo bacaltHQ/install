@@ -98,9 +98,21 @@ function Invoke-Piped {
   return (Get-Content -LiteralPath $log -Raw)
 }
 
+# Runs the saved installer the way the scheduled task does, with `background`
+# for update, and returns its exit code.
 function Invoke-Saved([string]$Mode) {
   $saved = Join-Path $env:BACALT_HOME '.bacalt\install.ps1'
-  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $saved $Mode *> $null
+  $extra = if ($Mode -eq 'update') { @('background') } else { @() }
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $saved $Mode @extra *> $null
+  return $LASTEXITCODE
+}
+
+# Runs the saved installer the way `bacalt update` does, and returns its output.
+function Invoke-SavedVisible([string]$Mode) {
+  $saved = Join-Path $env:BACALT_HOME '.bacalt\install.ps1'
+  $log = Join-Path $Tmp ('visible-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.log')
+  & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $saved $Mode *> $log
+  return (Get-Content -LiteralPath $log -Raw)
 }
 
 try {
@@ -148,7 +160,7 @@ try {
   Write-Host '== update'
   Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
   New-Archive 'bbbb' @('beta', 'taken')
-  Invoke-Saved 'update'
+  $null = Invoke-Saved 'update'
   $log = Join-Path $Base 'update.log'
   Check 'update adds beta' { Test-PointsTo (Join-Path $Claude 'beta') (Join-Path $Skills 'beta') }
   Check 'update removes the alpha link' { Test-Gone (Join-Path $Claude 'alpha') }
@@ -163,20 +175,20 @@ try {
   Copy-Item -LiteralPath $Installer -Destination $newInstaller
   Add-Content -LiteralPath $newInstaller -Value '# A newer installer.'
   $env:BACALT_INSTALLER_URL = ([uri]$newInstaller).AbsoluteUri
-  Invoke-Saved 'update'
+  $null = Invoke-Saved 'update'
   Check 'update replaces the saved installer' { (Get-FileHash $Self).Hash -eq (Get-FileHash $newInstaller).Hash }
   Check 'update logs the installer update' { Select-String -LiteralPath $log -Pattern 'Updated the installer' -Quiet }
   $brokenInstaller = Join-Path $Tmp 'broken-install.ps1'
   Set-Content -LiteralPath $brokenInstaller -Value 'this is not { PowerShell'
   $env:BACALT_INSTALLER_URL = ([uri]$brokenInstaller).AbsoluteUri
-  Invoke-Saved 'update'
+  $null = Invoke-Saved 'update'
   Check 'update ignores an installer with syntax errors' { (Get-FileHash $Self).Hash -eq (Get-FileHash $newInstaller).Hash }
   $env:BACALT_INSTALLER_URL = ([uri]$Installer).AbsoluteUri
   Copy-Item -LiteralPath $Installer -Destination $Self -Force
 
   Write-Host '== update without network'
   $env:BACALT_ARCHIVE_DIR = Join-Path $Tmp 'missing'
-  Invoke-Saved 'update'
+  $null = Invoke-Saved 'update'
   $env:BACALT_ARCHIVE_DIR = $Archives
   Check 'an offline update keeps the skills' { Test-PointsTo (Join-Path $Claude 'beta') (Join-Path $Skills 'beta') }
   Check 'an offline update says it will retry' { Select-String -LiteralPath $log -Pattern 'try again' -Quiet }
@@ -184,14 +196,26 @@ try {
   Write-Host '== broken download'
   New-Archive 'cccc' @('gamma')
   Set-Content -LiteralPath (Join-Path $Archives 'snapshot.zip') -Value 'not a zip'
-  Invoke-Saved 'update'
+  $null = Invoke-Saved 'update'
   Check 'a broken download keeps the skills' { Test-PointsTo (Join-Path $Claude 'beta') (Join-Path $Skills 'beta') }
   Check 'a broken download keeps the commit' { (Get-Sha) -eq 'bbbb' }
   Check 'a broken download says it will retry' { Select-String -LiteralPath $log -Pattern "Couldn't download" -Quiet }
 
+  Write-Host '== update run by hand'
+  New-Archive 'bbb2' @('beta', 'taken')
+  $out = Invoke-SavedVisible 'update'
+  Check 'an update run by hand prints what it did' { $out -match 'Updated the skills and tools to bbb2' }
+
+  Write-Host "== uninstall when a tool can't be removed"
+  $env:FAKE_TOOLS_FAIL = '1'
+  $code = Invoke-Saved 'uninstall'
+  Remove-Item Env:FAKE_TOOLS_FAIL
+  Check "uninstall fails when a tool can't be removed" { $code -eq 1 }
+  Check 'uninstall keeps .bacalt for another try' { Test-Path -LiteralPath $Self }
+
   Write-Host '== uninstall'
   Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
-  Invoke-Saved 'uninstall'
+  $null = Invoke-Saved 'uninstall'
   Check 'uninstall removes the tools' { Test-ToolsLogged "remove installer=$Self" }
   Check 'uninstall removes beta' { Test-Gone (Join-Path $Claude 'beta') }
   Check 'uninstall removes taken from Codex' { Test-Gone (Join-Path $Agents 'taken') }
@@ -200,6 +224,29 @@ try {
   if ($env:CI) {
     Check 'uninstall removes the hourly task' { -not (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) }
   }
+
+  Write-Host '== first update of an old install, offline'
+  $env:BACALT_HOME = Join-Path $Tmp 'oldhome'
+  $oldBase = Join-Path $env:BACALT_HOME '.bacalt'
+  $oldSkill = Join-Path $oldBase 'skills\skills\old'
+  $oldLink = Join-Path $env:BACALT_HOME '.claude\skills\old'
+  New-Item -ItemType Directory -Force -Path $oldSkill, (Split-Path $oldLink) | Out-Null
+  Copy-Item -LiteralPath $Installer -Destination (Join-Path $oldBase 'install.ps1')
+  Set-Content -LiteralPath (Join-Path $oldBase 'skills\.bacalt-sha') -Value 'v1'
+  Set-Content -LiteralPath (Join-Path $oldSkill 'SKILL.md') -Value "---`nname: old`ndescription: Old.`n---"
+  New-Item -ItemType Junction -Path $oldLink -Target $oldSkill | Out-Null
+  $env:BACALT_ARCHIVE_DIR = Join-Path $Tmp 'missing'
+  $null = Invoke-Saved 'update'
+  $env:BACALT_ARCHIVE_DIR = $Archives
+  Check 'an offline first update keeps the old link' { Test-PointsTo $oldLink $oldSkill }
+  New-Archive 'eeee' @('old')
+  Set-Content -LiteralPath (Join-Path $Archives 'snapshot.zip') -Value 'not a zip'
+  $null = Invoke-Saved 'update'
+  Check 'a failed first download keeps the old link' { Test-PointsTo $oldLink $oldSkill }
+  New-Archive 'eeee' @('old')
+  $null = Invoke-Saved 'update'
+  Check 'the first good update moves the link to the new snapshot' { Test-PointsTo $oldLink (Join-Path $oldBase 'tooling\skills\old') }
+  Check 'the first good update removes the old snapshot' { Test-Gone (Join-Path $oldBase 'skills') }
 
   if ($args.Count -gt 0 -and $args[0] -eq 'real') {
     if (-not $env:GH_TOKEN) { throw 'test.ps1 real needs GH_TOKEN' }
@@ -214,7 +261,7 @@ try {
     $node = Join-Path $Base 'runtime\node\node.exe'
     Check "setup downloads Node.js $NodePin" { (Test-Path -LiteralPath $node) -and ((& $node --version) -eq "v$NodePin") }
     Check 'the tools run on the downloaded Node.js' { Test-ToolsLogged "version=v$NodePin" }
-    Invoke-Saved 'uninstall'
+    $null = Invoke-Saved 'uninstall'
     Check 'uninstall removes the downloaded Node.js' { Test-Gone $Base }
 
     $repo = if ($env:BACALT_REPO) { $env:BACALT_REPO } else { 'bacaltHQ/tooling' }
@@ -229,9 +276,10 @@ try {
     Check 'setup downloads the GitHub CLI' { (Test-Path -LiteralPath $gh) -and ((& $gh --version | Select-Object -First 1) -match '^gh version') }
     Check 'setup records a real commit' { (Get-Sha) -match '^[0-9a-f]{40}$' }
     Check 'setup finishes' { $out -match 'Done\.' }
-    Invoke-Saved 'update'
-    Check 'a real update with nothing new logs nothing' { -not (Test-Path -LiteralPath (Join-Path $Base 'update.log')) }
-    Invoke-Saved 'uninstall'
+    $null = Invoke-Saved 'update'
+    $realLog = Join-Path $Base 'update.log'
+    Check 'a real update with nothing new downloads nothing' { -not ((Test-Path -LiteralPath $realLog) -and (Select-String -LiteralPath $realLog -Pattern 'Updated the skills and tools' -Quiet)) }
+    $null = Invoke-Saved 'uninstall'
     Check 'uninstall removes the real install' { Test-Gone $Base }
   }
 } finally {
