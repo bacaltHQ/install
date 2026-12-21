@@ -1,0 +1,35 @@
+name: Test the installers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Lint the bash scripts
+        run: shellcheck install.sh test/test.sh
+
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test install.sh, with a real download
+        run: test/test.sh real
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACALT_SKILLS_REPO: ${{ github.repository }}
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test install.ps1 in Windows PowerShell 5.1, with a real download
+        shell: powershell
+        run: .\test\test.ps1 real
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACALT_SKILLS_REPO: ${{ github.repository }}
