@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Lint the bash scripts
-        run: shellcheck install.sh test/test.sh tailscale.sh test/tailscale.sh
+        run: shellcheck install.sh test/test.sh tailscale.sh test/tailscale.sh remote-access.sh test/remote-access.sh
 
   mac:
     runs-on: macos-latest
@@ -24,6 +24,8 @@ jobs:
           BACALT_REPO: ${{ github.repository }}
       - name: Test tailscale.sh against a fake Tailscale
         run: test/tailscale.sh
+      - name: Test remote-access.sh on the runner's real SSH server
+        run: test/remote-access.sh
 
   linux:
     runs-on: ubuntu-latest
@@ -36,6 +38,8 @@ jobs:
           BACALT_REPO: ${{ github.repository }}
       - name: Test tailscale.sh against a fake Tailscale
         run: test/tailscale.sh
+      - name: Test remote-access.sh on the runner's real SSH server
+        run: test/remote-access.sh
 
   windows:
     runs-on: windows-latest
@@ -50,3 +54,6 @@ jobs:
       - name: Test tailscale.ps1 and the .reg files in Windows PowerShell 5.1
         shell: powershell
         run: .\test\tailscale.ps1
+      - name: Test remote-access.ps1 on the runner's real OpenSSH Server, in Windows PowerShell 5.1
+        shell: powershell
+        run: .\test\remote-access.ps1
