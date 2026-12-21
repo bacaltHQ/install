@@ -56,6 +56,7 @@
   $StateDir = Join-Path $env:ProgramData 'BacAlt'
   $StateFile = Join-Path $StateDir 'remote-access.json'
   $RuleName = 'BacAlt-SSH-Tailnet'
+  $CleanupTask = 'BacAlt remote access cleanup'
   $OpenSshRule = 'OpenSSH-Server-In-TCP'
   $ShellKey = 'HKLM:\SOFTWARE\OpenSSH'
   $AdminsSid = 'S-1-5-32-544'
@@ -239,21 +240,23 @@
     Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like "*\$Account" } | Stop-Process -Force -ErrorAction SilentlyContinue
     Remove-LocalUser -Name $Account
     $userProfile = Get-CimInstance Win32_UserProfile | Where-Object { $_.SID -eq $sid }
-    # Windows can keep the profile loaded for a few seconds after the last
-    # session ends.
-    $reason = ''
-    for ($try = 1; $userProfile -and $try -le 5; $try++) {
-      try {
-        $userProfile | Remove-CimInstance -ErrorAction Stop
-        $userProfile = $null
-      } catch {
-        $reason = $_.Exception.Message
-        Start-Sleep -Seconds 3
-      }
+    if (-not $userProfile) { return }
+    try {
+      $userProfile | Remove-CimInstance -ErrorAction Stop
+      return
+    } catch {
+      # After an SSH session, Windows can keep the profile loaded until it
+      # restarts. A one-time task deletes it at the next startup instead.
     }
-    if ($userProfile) {
-      Write-Host "The account is gone, but Windows kept its folder $($userProfile.LocalPath) ($reason). Delete it after a restart."
-    }
+    # The task removes itself only once the profile is gone, so it tries
+    # again at each startup until then.
+    $cleanup = "`$p = Get-CimInstance Win32_UserProfile | Where-Object { `$_.SID -eq '$sid' }; if (`$p) { `$p | Remove-CimInstance -ErrorAction Stop }; Unregister-ScheduledTask -TaskName '$CleanupTask' -Confirm:`$false"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($cleanup))
+    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded" -ErrorAction Stop
+    $trigger = New-ScheduledTaskTrigger -AtStartup -ErrorAction Stop
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest -ErrorAction Stop
+    Register-ScheduledTask -TaskName $CleanupTask -Action $action -Trigger $trigger -Principal $principal -Force -ErrorAction Stop | Out-Null
+    Write-Host "Windows is still using the account's folder $($userProfile.LocalPath). It will be deleted the next time this PC starts."
   }
 
   function Install-Sshd {

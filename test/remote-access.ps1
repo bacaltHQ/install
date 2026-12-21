@@ -172,10 +172,31 @@ try {
   Check "off says it's off" { $script:Code -eq 0 -and $out -match 'Remote access is off\.' }
   Check 'the key no longer signs in' { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
   Check 'the account is gone' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
-  Check "the account's folder is gone" { -not (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'Users\bacalt-admin')) }
-  if (Test-Path -LiteralPath (Join-Path $env:SystemDrive 'Users\bacalt-admin')) {
-    Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*\bacalt-admin' } | ForEach-Object { Write-Host "  profile $($_.SID) loaded=$($_.Loaded) refs=$($_.RefCount)" }
-    Get-Process -IncludeUserName -ErrorAction SilentlyContinue | Where-Object { $_.UserName -like '*bacalt-admin*' } | ForEach-Object { Write-Host "  process $($_.Name) $($_.Id) $($_.UserName)" }
+  # Windows can keep the profile loaded after the test's SSH sessions, so
+  # off either deletes it or leaves a task that deletes it at startup.
+  $folder = Join-Path $env:SystemDrive 'Users\bacalt-admin'
+  $cleanupTask = Get-ScheduledTask -TaskName 'BacAlt remote access cleanup' -ErrorAction SilentlyContinue
+  Check "the account's folder is gone, or goes at the next startup" {
+    (-not (Test-Path -LiteralPath $folder)) -or ($cleanupTask -and $out -match 'deleted the next time this PC starts')
+  }
+  if ($cleanupTask) {
+    Check 'the cleanup task runs as SYSTEM at startup' {
+      $cleanupTask.Principal.UserId -match 'SYSTEM' -and ($cleanupTask.Triggers | Where-Object { $_.CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' })
+    }
+    $encoded = ($cleanupTask.Actions[0].Arguments -split '\s+')[-1]
+    $command = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))
+    Check 'the cleanup task deletes that profile, then itself' {
+      $command -match 'Remove-CimInstance' -and $command -match "Unregister-ScheduledTask -TaskName 'BacAlt remote access cleanup'"
+    }
+    # Run its command now, while Windows still uses the profile.
+    $run = Invoke-Quiet 'powershell.exe' @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded)
+    Write-Host "  the cleanup command said: $($run.Text)"
+    Check 'the cleanup command deletes the profile and its task, or keeps both for the next startup' {
+      $profileLeft = [bool](Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like '*\bacalt-admin' })
+      $taskLeft = [bool](Get-ScheduledTask -TaskName 'BacAlt remote access cleanup' -ErrorAction SilentlyContinue)
+      $run.Text -notmatch 'ParserError|unexpected token' -and ($profileLeft -eq $taskLeft)
+    }
+    Unregister-ScheduledTask -TaskName 'BacAlt remote access cleanup' -Confirm:$false -ErrorAction SilentlyContinue
   }
   Check 'the key file is gone' { -not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')) }
   Check 'the BacAlt rule is gone' { -not (Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' -ErrorAction SilentlyContinue) }

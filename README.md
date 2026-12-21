@@ -183,7 +183,7 @@ What it changes:
 - The key works only from the BacAlt network. Password sign-in over SSH turns off for every account on the computer.
 - It turns on the SSH server: Remote Login on a Mac, the OpenSSH server on Linux and OpenSSH Server on Windows. Windows installs OpenSSH Server from its optional features if needed, and its firewall lets SSH in from the BacAlt network only.
 
-To turn it off, run the same command with `off` in place of `on` and the key. It deletes the `bacalt-admin` account and its files, and puts the SSH server back the way it was. Run it from your own account, not over the admin's SSH session.
+To turn it off, run the same command with `off` in place of `on` and the key. It deletes the `bacalt-admin` account and its files, and puts the SSH server back the way it was. If Windows is still using the account's folder, Windows deletes it the next time the PC starts. Run it from your own account, not over the admin's SSH session.
 
 ## For maintainers
 
