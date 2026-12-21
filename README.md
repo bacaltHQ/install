@@ -163,6 +163,24 @@ Do this only when a BacAlt admin asks, for example to test or fix a setup. It le
 
 You need an admin account on the computer, and the computer must be on the BacAlt network (Step 1). The admin sends you their public SSH key, which is one line that starts with `ssh-ed25519`. Paste it in place of `ssh-ed25519 AAAA... name` below, and keep the quotes around it.
 
+### For the admin: send your public key
+
+Run this on your own computer, in Terminal on a Mac or Linux:
+
+```sh
+cat ~/.ssh/id_ed25519.pub || { ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519 && cat ~/.ssh/id_ed25519.pub; }
+```
+
+On Windows, run this in PowerShell:
+
+```powershell
+$k = "$HOME\.ssh\id_ed25519"; if (-not (Test-Path "$k.pub")) { ssh-keygen -t ed25519 -f $k }; Get-Content "$k.pub"
+```
+
+It prints your public key, and makes one first if you don't have one yet. When `ssh-keygen` asks for a passphrase, you can set one or press Enter twice to skip it. Send the printed line, which starts with `ssh-ed25519`, by chat or email. It's safe to share. Never send the file without `.pub` at the end, because that one is your private key.
+
+### Turn it on
+
 On a Mac or Linux, paste this into a terminal, then type your computer password when asked:
 
 ```sh
