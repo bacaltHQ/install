@@ -272,12 +272,20 @@
     Write-Host 'Installing OpenSSH Server from Windows optional features. This can take a few minutes...'
     $capability = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
     if (-not $capability) { throw "this version of Windows has no OpenSSH Server to install." }
+    # When Windows has updates waiting for a restart, it holds the install as
+    # InstallPending, and the sshd service appears only after the restart.
+    $restart = "Windows needs a restart to finish installing OpenSSH Server. Restart this PC, then run the same command again."
+    if ([string]$capability.State -eq 'InstallPending') { throw $restart }
     try {
-      Add-WindowsCapability -Online -Name $capability.Name | Out-Null
+      $result = Add-WindowsCapability -Online -Name $capability.Name
     } catch {
       throw "Windows couldn't install OpenSSH Server: $($_.Exception.Message) If IT manages updates on this PC, ask them to allow optional features."
     }
-    if (-not (Get-SshdService)) { throw "OpenSSH Server installed, but its sshd service is missing." }
+    if (-not (Get-SshdService)) {
+      $state = [string](Get-WindowsCapability -Online -Name $capability.Name).State
+      if ($result.RestartNeeded -or $state -eq 'InstallPending') { throw $restart }
+      throw "OpenSSH Server installed, but its sshd service is missing (Windows says $state)."
+    }
   }
 
   function Invoke-On {
