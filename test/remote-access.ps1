@@ -1,0 +1,184 @@
+# Tests remote-access.ps1 on Windows. It installs and starts the real OpenSSH
+# Server, adds the bacalt-admin account and changes the firewall, so it runs
+# only on a throwaway machine: it refuses to run unless CI is set, as it is on
+# GitHub Actions. It needs an administrator PowerShell.
+#
+#   powershell -ExecutionPolicy Bypass -File test\remote-access.ps1
+#
+# The script accepts keys only from the loopback addresses here, so the test
+# can sign in from this machine.
+#
+# Keep this file ASCII only: Windows PowerShell 5.1 reads files as ANSI.
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+if (-not $env:CI) {
+  Write-Host 'This test changes the SSH settings, accounts and firewall of this PC. Run it on CI only.'
+  exit 1
+}
+
+$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$Script = Join-Path $Root 'remote-access.ps1'
+$TempBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+$Tmp = Join-Path $TempBase ('bacalt-ra-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+New-Item -ItemType Directory -Path $Tmp | Out-Null
+$env:BACALT_SSH_FROM = '127.0.0.1/32,::1/128'
+$Config = Join-Path $env:ProgramData 'ssh\sshd_config'
+$Failed = $false
+
+function Pass([string]$Name) { Write-Host "ok    $Name" }
+function Fail([string]$Name) { Write-Host "FAIL  $Name"; $script:Failed = $true }
+function Check([string]$Name, [scriptblock]$Test) {
+  $ok = $false
+  try { $ok = [bool](& $Test) } catch { $ok = $false }
+  if ($ok) { Pass $Name } else { Fail $Name }
+}
+
+# Runs remote-access.ps1 as a file in a new Windows PowerShell and returns its
+# output. A new process, because the script exits with 1 when it fails.
+function Invoke-RemoteAccess {
+  $ErrorActionPreference = 'Continue'
+  $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $Script @args 2>&1 | ForEach-Object { "$_" }
+  $script:Code = $LASTEXITCODE
+  return ($out -join "`n")
+}
+
+# Runs it the way the README says, as a script block from the file's text.
+function Invoke-AsReadme([string]$Key) {
+  $ErrorActionPreference = 'Continue'
+  $command = "& ([scriptblock]::Create((Get-Content -Raw -LiteralPath '$Script'))) on '$Key'"
+  $out = & powershell -NoProfile -ExecutionPolicy Bypass -Command $command 2>&1 | ForEach-Object { "$_" }
+  $script:Code = $LASTEXITCODE
+  return ($out -join "`n")
+}
+
+# Runs a native program without turning its stderr into errors.
+function Invoke-Quiet([string]$Exe, [string[]]$ArgList) {
+  $previous = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $output = & $Exe @ArgList 2>&1 | ForEach-Object { "$_" }
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = ((@($output) -join "`n").Trim()) }
+  } finally {
+    $ErrorActionPreference = $previous
+  }
+}
+
+function Find-OpenSsh([string]$Name) {
+  $inbox = Join-Path $env:SystemRoot "System32\OpenSSH\$Name"
+  if (Test-Path -LiteralPath $inbox) { return $inbox }
+  return (Get-Command $Name).Source
+}
+
+function Invoke-Login([string]$Key, [string]$Command) {
+  return (Invoke-Quiet (Find-OpenSsh 'ssh.exe') @('-i', $Key, '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes',
+      '-o', 'StrictHostKeyChecking=no', '-o', 'UserKnownHostsFile=NUL', '-o', 'ConnectTimeout=10', '-o', 'LogLevel=ERROR',
+      'bacalt-admin@127.0.0.1', $Command))
+}
+
+# The setting sshd uses for this user and address, in lower case.
+function Get-Setting([string]$User, [string]$Address, [string]$Name) {
+  $svc = Get-CimInstance Win32_Service -Filter "Name='sshd'"
+  $exe = $svc.PathName -replace '^"([^"]+)".*$', '$1' -replace '^(\S+\.exe).*$', '$1'
+  $result = Invoke-Quiet $exe @('-T', '-C', "user=$User,host=test,addr=$Address")
+  foreach ($line in ($result.Text -split "`n")) {
+    $parts = $line.Trim() -split '\s+', 2
+    if ($parts[0] -ieq $Name) { return $parts[1].ToLower() }
+  }
+  return ''
+}
+
+function Get-ConfigText { if (Test-Path -LiteralPath $Config) { return ((Get-Content -LiteralPath $Config) -join "`n") } return '' }
+function Get-MarkCount([string]$Suffix) { return @((Get-Content -LiteralPath $Config) | Where-Object { $_.StartsWith("# >>> bacalt:remote-access$Suffix") }).Count }
+
+try {
+  # Windows PowerShell 5.1 drops an empty argument, so the empty passphrase is
+  # passed as two quote characters.
+  $keygen = Find-OpenSsh 'ssh-keygen.exe'
+  foreach ($n in 1, 2) {
+    $null = Invoke-Quiet $keygen @('-q', '-t', 'ed25519', '-N', '""', '-C', "test key $n", '-f', (Join-Path $Tmp "key$n"))
+  }
+  $Key1 = (Get-Content -LiteralPath (Join-Path $Tmp 'key1.pub') -Raw).Trim()
+  $Key2 = (Get-Content -LiteralPath (Join-Path $Tmp 'key2.pub') -Raw).Trim()
+  $Me = $env:USERNAME
+  $SshdBefore = [bool](Get-Service -Name sshd -ErrorAction SilentlyContinue)
+  $ConfigBefore = Get-ConfigText
+  $RuleBefore = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+  $RuleWasOn = [bool]($RuleBefore -and $RuleBefore.Enabled -eq 'True')
+
+  Write-Host '== refusals'
+  $out = Invoke-RemoteAccess on 'no-pty ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA'
+  Check 'a key with options stops' { $script:Code -eq 1 -and $out -match "isn't a public SSH key" }
+  Check 'the bad key creates no account' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
+  Check 'the bad key leaves sshd_config alone' { (Get-ConfigText) -eq $ConfigBefore }
+  $out = Invoke-RemoteAccess on
+  Check 'on without a key stops' { $script:Code -eq 1 -and $out -match 'at least one public SSH key' }
+  $out = Invoke-RemoteAccess
+  Check 'no command stops' { $out -match 'use on with a public SSH key, or off' }
+
+  Write-Host '== on'
+  $out = Invoke-AsReadme $Key1
+  Write-Host $out
+  Check "on says it's on" { $out -match 'Remote access is on\.' }
+  Check "on shows the key's fingerprint" { $out -match 'test key 1' }
+  $login = Invoke-Login (Join-Path $Tmp 'key1') 'whoami'
+  Check 'the key signs in as bacalt-admin' { $login.Code -eq 0 -and $login.Text -match '\\bacalt-admin$' }
+  $groups = Invoke-Login (Join-Path $Tmp 'key1') 'whoami /groups'
+  Check 'bacalt-admin is an elevated administrator' { ($groups.Text -split "`n" | Where-Object { $_ -match 'S-1-5-32-544' -and $_ -match 'Enabled group' }).Count -eq 1 }
+  Check "another key can't sign in" { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
+  Check 'the key works from an allowed address' { (Get-Setting 'bacalt-admin' '127.0.0.1' 'pubkeyauthentication') -eq 'yes' }
+  Check "the key file is BacAlt's own" { (Get-Setting 'bacalt-admin' '127.0.0.1' 'authorizedkeysfile') -match 'bacalt_authorized_keys$' }
+  Check "keys don't work from other addresses" { (Get-Setting 'bacalt-admin' '192.0.2.10' 'pubkeyauthentication') -eq 'no' }
+  Check 'passwords are off for other accounts' { (Get-Setting $Me '192.0.2.10' 'passwordauthentication') -eq 'no' }
+  Check "OpenSSH's open rule is off" { -not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue | Where-Object { $_.Enabled -eq 'True' }) }
+  Check 'the BacAlt rule allows only the given addresses' {
+    $filter = Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' | Get-NetFirewallAddressFilter
+    (@($filter.RemoteAddress) -join ',') -match '127\.0\.0\.1' -and (@($filter.RemoteAddress) -join ',') -notmatch 'Any'
+  }
+  Check 'the key file is locked to Administrators and SYSTEM' {
+    $acl = Get-Acl -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')
+    $sids = @($acl.Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
+    $acl.AreAccessRulesProtected -and (($sids -join ',') -eq 'S-1-5-18,S-1-5-32-544')
+  }
+
+  Write-Host '== on again, with another key'
+  $out = Invoke-RemoteAccess on $Key2
+  Check 'on again finishes' { $script:Code -eq 0 -and $out -match 'Remote access is on\.' }
+  Check 'the new key signs in' { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -eq 0 }
+  Check 'the old key no longer signs in' { (Invoke-Login (Join-Path $Tmp 'key1') 'whoami').Code -ne 0 }
+  Check 'sshd_config has one account block' { (Get-MarkCount ' >>>') -eq 1 }
+  Check 'sshd_config has one password block' { (Get-MarkCount ' global') -eq 1 }
+
+  Write-Host '== off'
+  $out = Invoke-RemoteAccess off
+  Write-Host $out
+  Check "off says it's off" { $script:Code -eq 0 -and $out -match 'Remote access is off\.' }
+  Check 'the key no longer signs in' { (Invoke-Login (Join-Path $Tmp 'key2') 'whoami').Code -ne 0 }
+  Check 'the account is gone' { -not (Get-LocalUser -Name 'bacalt-admin' -ErrorAction SilentlyContinue) }
+  Check 'the key file is gone' { -not (Test-Path -LiteralPath (Join-Path $env:ProgramData 'ssh\bacalt_authorized_keys')) }
+  Check 'the BacAlt rule is gone' { -not (Get-NetFirewallRule -Name 'BacAlt-SSH-Tailnet' -ErrorAction SilentlyContinue) }
+  Check "OpenSSH's rule is back to how it was" {
+    $rule = Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue
+    ([bool]($rule -and $rule.Enabled -eq 'True')) -eq $RuleWasOn
+  }
+  Check 'sshd_config has no BacAlt blocks' { (Get-MarkCount '') -eq 0 }
+  if ($SshdBefore) {
+    Check 'sshd_config is back to how it was' { (Get-ConfigText) -eq $ConfigBefore }
+  } else {
+    Check 'the SSH server it installed is off' { (Get-Service -Name sshd).Status -ne 'Running' }
+  }
+  $out = Invoke-RemoteAccess off
+  Check 'off twice is fine' { $out -match 'Remote access is off\.' }
+  Check 'remote-access.ps1 is ASCII' { -not ([IO.File]::ReadAllBytes($Script) | Where-Object { $_ -gt 127 }) }
+} finally {
+  Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
+}
+
+Write-Host ''
+if ($Failed) {
+  Write-Host 'Some tests failed.'
+  exit 1
+}
+Write-Host 'All tests passed.'
+exit 0

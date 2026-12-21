@@ -157,6 +157,34 @@ powershell -ExecutionPolicy Bypass -File "$HOME\.bacalt\install.ps1" uninstall
 
 This removes the skills, the tools, the hourly update and the `.bacalt` folder. Your GitHub sign-in stays.
 
+## Let a BacAlt admin connect to this computer (optional)
+
+Do this only when a BacAlt admin asks, for example to test or fix a setup. It lets that admin sign in to this computer over SSH, from the BacAlt network only, with their own key. The skills don't need it, and the hourly update never turns it on.
+
+You need an admin account on the computer, and the computer must be on the BacAlt network (Step 1). The admin sends you their public SSH key, which is one line that starts with `ssh-ed25519`. Paste it in place of `ssh-ed25519 AAAA... name` below, and keep the quotes around it.
+
+On a Mac or Linux, paste this into a terminal, then type your computer password when asked:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
+```
+
+On Windows, press the Windows key, type PowerShell, click Run as administrator, and paste this:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; & ([scriptblock]::Create((irm https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.ps1))) on 'ssh-ed25519 AAAA... name'
+```
+
+It shows the key's fingerprint and the command the admin connects with, `ssh bacalt-admin@` followed by this computer's name. Send both to the admin.
+
+What it changes:
+
+- It adds an admin account called `bacalt-admin`. Its password is random and nobody knows it, so only the admin's key signs in.
+- The key works only from the BacAlt network. Password sign-in over SSH turns off for every account on the computer.
+- It turns on the SSH server: Remote Login on a Mac, the OpenSSH server on Linux and OpenSSH Server on Windows. Windows installs OpenSSH Server from its optional features if needed, and its firewall lets SSH in from the BacAlt network only.
+
+To turn it off, run the same command with `off` in place of `on` and the key. It deletes the `bacalt-admin` account and its files, and puts the SSH server back the way it was. Run it from your own account, not over the admin's SSH session.
+
 ## For maintainers
 
 The skills and tools live in the private repo [bacaltHQ/tooling](https://github.com/bacaltHQ/tooling), whose MAINTAINING.md explains how to add them. This public repo holds only the installer, so never put anything private here.
@@ -177,4 +205,5 @@ Every machine downloads `install.sh` or `install.ps1` from `main` every hour and
 - `tailscale.sh` and `tailscale.ps1` connect a computer to the BacAlt network. On a Mac and Windows they set Tailscale's `LoginURL` system policy, the same setting an MDM profile sets, then run `tailscale login --login-server`. The `.reg` files in `tailscale-windows-setup` set and remove the same Windows value. To move to another login server, change `https://hs.bacalt.ai` in both scripts, both test files and `Setup-Tailscale-Server.reg`.
 - `test/tailscale.sh` runs against a fake Tailscale in a throwaway folder, so it's safe on your own Mac. `test/tailscale.ps1` writes the real policy to the registry, so it runs only on CI.
 - Keep the files in `tailscale-windows-setup` ASCII with CRLF line endings. `.gitattributes` stores them byte for byte, and `test/tailscale.sh` checks them.
+- `remote-access.sh` and `remote-access.ps1` are opt-in, and nothing else here runs them. They take the admin's key as an argument, so no key is stored in this public repo. Their tests, `test/remote-access.sh` and `test/remote-access.ps1`, turn on the CI runner's real SSH server and sign in over it, so they refuse to run outside CI.
 - Keep the last line of `install.sh` as `main "$@"; exit $?`. Bash reads a script while it runs it, and that line stops bash from reading past it, both from a curl pipe and after an update rewrites the file.
