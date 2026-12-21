@@ -1,4 +1,4 @@
-# Installs the BacAlt skills on Windows and keeps them up to date.
+# Installs the BacAlt skills and tools on Windows and keeps them up to date.
 #
 # To install, repair or sign in again, paste this into PowerShell:
 #
@@ -7,47 +7,56 @@
 # After that, %USERPROFILE%\.bacalt\install.ps1 takes one of these commands:
 #
 #   setup      Same as the line above.
-#   update     Download new skills and a new installer, then relink. The hourly task runs this.
-#   uninstall  Remove the skills, the hourly task and %USERPROFILE%\.bacalt.
+#   update     Download a new installer and a new snapshot, relink the skills
+#              and update the tools. The hourly task and `bacalt update` run this.
+#   uninstall  Remove the skills, the tools, the hourly task and %USERPROFILE%\.bacalt.
 #
 # Everything lives in %USERPROFILE%\.bacalt:
 #
 #   bin\gh.exe    The GitHub CLI, downloaded only when gh isn't installed. It signs
 #                 in through the browser and keeps the sign-in in Credential Manager.
-#   skills\       The latest snapshot of the private bacaltHQ/skills repo.
+#   tooling\      The latest snapshot of the private bacaltHQ/tooling repo.
+#   runtime\      Node.js for the tools, downloaded only when the one on PATH is
+#                 too old, and checked against nodejs.org's checksums.
 #   install.ps1   This script, refreshed from GitHub on every update.
 #
-# Each folder in .bacalt\skills\skills is linked, as a directory junction, into
+# Each folder in .bacalt\tooling\skills is linked, as a directory junction, into
 # %USERPROFILE%\.claude\skills (Claude Code) and %USERPROFILE%\.agents\skills
-# (Codex), which T3 Code reads. A scheduled task runs update every hour and at
-# sign-in. No step needs admin rights or git.
+# (Codex), which T3 Code reads. Then the snapshot's scripts\tools\main.mjs
+# installs and checks the tools listed in its tools\tools.json. A scheduled task
+# runs update every hour and at sign-in. No step needs admin rights or git.
 #
 # This script runs two ways: piped into Invoke-Expression, where it has no file
 # and must never call exit, and as a file from the scheduled task.
 #
-# test\test.ps1 sets BACALT_SKILLS_HOME, BACALT_SKILLS_ARCHIVE_DIR,
-# BACALT_INSTALLER_URL, BACALT_SKILLS_NO_SCHEDULE, BACALT_SKILLS_REPO and
-# BACALT_GH_DOWNLOAD.
+# test\test.ps1 sets BACALT_HOME, BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL,
+# BACALT_REPO, BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD and
+# BACALT_IGNORE_SYSTEM_NODE. BACALT_SKIP_TOOLS=1 installs the skills alone.
 #
 # Keep this file ASCII only: Windows PowerShell 5.1 reads files as ANSI.
 
 & {
   $Mode = if ($args.Count -gt 0) { [string]$args[0] } else { 'setup' }
+  # The scheduled task runs `update background`. A person or agent running
+  # `bacalt update` sees the output instead of the log file getting it.
+  $InBackground = ($args.Count -gt 1 -and [string]$args[1] -eq 'background')
 
   $InstallerUrl = if ($env:BACALT_INSTALLER_URL) { $env:BACALT_INSTALLER_URL } else { 'https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1' }
-  $SkillsRepo = if ($env:BACALT_SKILLS_REPO) { $env:BACALT_SKILLS_REPO } else { 'bacaltHQ/skills' }
-  $ArchiveDir = $env:BACALT_SKILLS_ARCHIVE_DIR
-  $UserHome = if ($env:BACALT_SKILLS_HOME) { $env:BACALT_SKILLS_HOME } else { $HOME }
+  $Repo = if ($env:BACALT_REPO) { $env:BACALT_REPO } else { 'bacaltHQ/tooling' }
+  $ArchiveDir = $env:BACALT_ARCHIVE_DIR
+  $UserHome = if ($env:BACALT_HOME) { $env:BACALT_HOME } else { $HOME }
   $Branch = 'main'
   $GhFallbackVersion = '2.108.0'
 
   $Base = Join-Path $UserHome '.bacalt'
   $Self = Join-Path $Base 'install.ps1'
-  $Snapshot = Join-Path $Base 'skills'
+  $Snapshot = Join-Path $Base 'tooling'
   $SkillsDir = Join-Path $Snapshot 'skills'
   $ShaFile = Join-Path $Snapshot '.bacalt-sha'
   $Bin = Join-Path $Base 'bin'
-  $TaskName = 'BacAlt skills update'
+  $Runtime = Join-Path $Base 'runtime'
+  $TaskName = 'BacAlt tooling update'
+  $OldTaskName = 'BacAlt skills update'
   $LogFile = Join-Path $Base 'update.log'
   $Targets = @(
     (Join-Path $UserHome '.claude\skills'),
@@ -55,7 +64,7 @@
   )
 
   # Shared state. A hashtable, so functions can write to it without scope tricks.
-  $State = @{ Output = ''; Background = ($Mode -eq 'update') }
+  $State = @{ Output = ''; Background = ($Mode -eq 'update' -and $InBackground) }
 
   $ProgressPreference = 'SilentlyContinue'
   [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -139,7 +148,7 @@
   }
 
   function Test-CanRead([string]$Gh) {
-    return (Invoke-Native $Gh @('api', "repos/$SkillsRepo", '--silent'))
+    return (Invoke-Native $Gh @('api', "repos/$Repo", '--silent'))
   }
 
   function Invoke-SignIn([string]$Gh) {
@@ -162,7 +171,7 @@
     }
   }
 
-  # Makes sure this PC's GitHub sign-in can read the skills repo.
+  # Makes sure this PC's GitHub sign-in can read the tooling repo.
   function Confirm-Access([string]$Gh) {
     if (Test-CanRead $Gh) { return }
     if (-not (Invoke-Native $Gh @('auth', 'status', '--hostname', 'github.com'))) {
@@ -174,7 +183,7 @@
     $login = 'you signed in with'
     if (Invoke-Native $Gh @('api', 'user', '--jq', '.login')) { $login = $State.Output }
     throw (@(
-        "the GitHub account $login can't open $SkillsRepo yet.",
+        "the GitHub account $login can't open $Repo yet.",
         "  - If a bacaltHQ admin invited you, accept the invitation at https://github.com/orgs/bacaltHQ/invitation, then run the command again.",
         "  - If not, send your GitHub username to a bacaltHQ admin and ask for access.",
         "  - To sign in with a different account, run this, then the command again:",
@@ -190,7 +199,7 @@
     }
     $gh = Get-Gh
     if (-not $gh) { return $null }
-    if (Invoke-Native $gh @('api', "repos/$SkillsRepo/commits/$Branch", '--jq', '.sha')) { return $State.Output }
+    if (Invoke-Native $gh @('api', "repos/$Repo/commits/$Branch", '--jq', '.sha')) { return $State.Output }
     return $null
   }
 
@@ -199,18 +208,18 @@
     return ''
   }
 
-  # Downloads the skills at commit $Sha and swaps them in for the current copy.
+  # Downloads the repo at commit $Sha and swaps it in for the current snapshot.
   function Install-Snapshot([string]$Sha) {
     $tmp = New-TempDir '.download.'
     try {
-      $zip = Join-Path $tmp 'skills.zip'
+      $zip = Join-Path $tmp 'snapshot.zip'
       if ($ArchiveDir) {
-        Copy-Item -LiteralPath (Join-Path $ArchiveDir 'skills.zip') -Destination $zip
+        Copy-Item -LiteralPath (Join-Path $ArchiveDir 'snapshot.zip') -Destination $zip
       } else {
         if (-not (Invoke-Native (Get-Gh) @('auth', 'token', '--hostname', 'github.com'))) { throw 'not signed in to GitHub' }
         # GitHub answers with a redirect to a download link that carries its own token.
         $headers = @{ Authorization = "Bearer $($State.Output)"; Accept = 'application/vnd.github+json' }
-        Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$SkillsRepo/zipball/$Sha" -Headers $headers -OutFile $zip
+        Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/zipball/$Sha" -Headers $headers -OutFile $zip
       }
       $new = Join-Path $tmp 'new'
       Expand-Archive -LiteralPath $zip -DestinationPath $new -Force
@@ -271,6 +280,12 @@
     return $Path -and $Path.StartsWith($SkillsDir + '\', [StringComparison]::OrdinalIgnoreCase)
   }
 
+  # True for a link this installer made, including ones into the first
+  # version's snapshot in .bacalt\skills.
+  function Test-OurLink([string]$Path) {
+    return $Path -and $Path.StartsWith($Base + '\', [StringComparison]::OrdinalIgnoreCase)
+  }
+
   # Removes a junction without touching the folder it points to.
   function Remove-Link([string]$Path) {
     [System.IO.Directory]::Delete($Path, $false)
@@ -291,7 +306,10 @@
 
       foreach ($entry in @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)) {
         $dest = Get-LinkTarget $entry.FullName
-        if ((Test-InsideSkillsDir $dest) -and -not (Test-Path -LiteralPath $dest)) {
+        # A link into the first version's snapshot stays until this version's
+        # snapshot exists, so an offline PC keeps its skills.
+        $replaced = (Test-Path -LiteralPath $ShaFile) -and -not (Test-InsideSkillsDir $dest)
+        if ((Test-OurLink $dest) -and ($replaced -or -not (Test-Path -LiteralPath $dest))) {
           Remove-Link $entry.FullName
           Write-Note "Removed $($entry.Name) from $target"
         }
@@ -322,9 +340,122 @@
     return (@($names) -join ', ')
   }
 
+  function Test-NodeVersion([string]$Path, [string]$Minimum) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
+    try {
+      $text = (& $Path --version 2>$null | Out-String).Trim().TrimStart('v')
+      return ([version]$text -ge [version]$Minimum)
+    } catch {
+      return $false
+    }
+  }
+
+  # Returns a node.exe the tools can use: the one on PATH when it's new enough,
+  # otherwise the pinned version downloaded into .bacalt\runtime.
+  function Get-ToolsNode {
+    $spec = Get-Content -Raw -LiteralPath (Join-Path $Snapshot 'tools\node.json') | ConvertFrom-Json
+    $system = Get-Command node -ErrorAction SilentlyContinue
+    if (-not $env:BACALT_IGNORE_SYSTEM_NODE -and $system -and (Test-NodeVersion $system.Source $spec.minimum)) { return $system.Source }
+
+    $node = Join-Path $Runtime 'node\node.exe'
+    if ((Test-Path -LiteralPath $node) -and ((& $node --version 2>$null) -eq "v$($spec.version)")) { return $node }
+
+    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
+    $name = "node-v$($spec.version)-win-$arch"
+    $url = "https://nodejs.org/dist/v$($spec.version)"
+    Write-Note "Downloading Node.js $($spec.version), which the tools need..."
+    $work = New-TempDir '.node.'
+    try {
+      $zip = Join-Path $work "$name.zip"
+      Invoke-WebRequest -UseBasicParsing -Uri "$url/$name.zip" -OutFile $zip
+      $sums = (Invoke-WebRequest -UseBasicParsing -Uri "$url/SHASUMS256.txt").Content
+      if ($sums -is [byte[]]) { $sums = [Text.Encoding]::ASCII.GetString($sums) }
+      $line = @($sums -split "`n" | Where-Object { $_ -match "\s$([regex]::Escape($name)).zip\s*$" })[0]
+      $expected = if ($line) { ($line -split '\s+')[0] } else { '' }
+      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+      if (-not $expected -or ($expected -ne $actual.ToLower())) {
+        Write-Note 'The Node.js download failed its checksum check, so it was not installed.'
+        return $null
+      }
+      New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
+      $tar = Join-Path $env:WINDIR 'System32\tar.exe'
+      $unpackedOk = $true
+      if (Test-Path -LiteralPath $tar) {
+        & $tar -xf $zip -C $Runtime
+        $unpackedOk = ($LASTEXITCODE -eq 0)
+      } else {
+        Expand-Archive -LiteralPath $zip -DestinationPath $Runtime -Force
+      }
+      # The junction moves only to a Node.js that unpacked fully and runs, so a
+      # failed download never replaces a working one.
+      $unpacked = Join-Path $Runtime "$name\node.exe"
+      if (-not $unpackedOk -or -not (Test-Path -LiteralPath $unpacked) -or ((& $unpacked --version 2>$null) -ne "v$($spec.version)")) {
+        Remove-Item -Recurse -Force -LiteralPath (Join-Path $Runtime $name) -ErrorAction SilentlyContinue
+        Write-Note "Couldn't unpack Node.js $($spec.version)."
+        return $null
+      }
+      $link = Join-Path $Runtime 'node'
+      if (Get-LinkTarget $link) { Remove-Link $link } elseif (Test-Path -LiteralPath $link) { Remove-Item -Recurse -Force -LiteralPath $link }
+      New-Item -ItemType Junction -Path $link -Target (Join-Path $Runtime $name) | Out-Null
+      return $node
+    } catch {
+      Write-Note "Couldn't download Node.js from nodejs.org: $($_.Exception.Message)"
+      return $null
+    } finally {
+      Remove-Item -Recurse -Force -LiteralPath $work -ErrorAction SilentlyContinue
+    }
+  }
+
+  # Runs the snapshot's scripts\tools\main.mjs: update, repair, check or remove.
+  function Invoke-Tools([string]$Command) {
+    if ($env:BACALT_SKIP_TOOLS) { return $true }
+    $main = Join-Path $Snapshot 'scripts\tools\main.mjs'
+    if (-not (Test-Path -LiteralPath $main)) { return $true }
+    $node = Get-ToolsNode
+    if (-not $node) {
+      Write-Note 'WARNING: the BacAlt tools need Node.js, and setup could not install it.'
+      return $false
+    }
+    $savedNode = $env:BACALT_NODE
+    $savedInstaller = $env:BACALT_INSTALLER
+    $env:BACALT_NODE = $node
+    $env:BACALT_INSTALLER = $Self
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      if ($State.Background) {
+        # main.mjs adds its own timestamps when it isn't writing to a console.
+        & $node $main $Command 2>&1 | ForEach-Object { Add-Content -LiteralPath $LogFile -Value "$_" }
+        return ($LASTEXITCODE -eq 0)
+      }
+      # Start-Process keeps main.mjs on this console, so its output shows as it
+      # runs and none of it becomes this function's return value.
+      $process = Start-Process -FilePath $node -ArgumentList "`"$main`" $Command" -NoNewWindow -Wait -PassThru
+      return ($process.ExitCode -eq 0)
+    } finally {
+      $ErrorActionPreference = $previous
+      $env:BACALT_NODE = $savedNode
+      $env:BACALT_INSTALLER = $savedInstaller
+    }
+  }
+
+  # The first version of this installer kept its snapshot in .bacalt\skills and
+  # ran a task called "BacAlt skills update". Sync-Link re-points the links;
+  # this removes the rest. The old task goes only during setup, because the
+  # hourly update may be running as that task, and it runs this same script.
+  function Remove-OldLayout([switch]$Setup) {
+    $old = Join-Path $Base 'skills'
+    if ((Test-Path -LiteralPath $ShaFile) -and (Test-Path -LiteralPath (Join-Path $old '.bacalt-sha'))) {
+      Remove-Item -Recurse -Force -LiteralPath $old -ErrorAction SilentlyContinue
+    }
+    if ($Setup -and -not $env:BACALT_NO_SCHEDULE) {
+      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+  }
+
   function Register-UpdateTask {
-    if ($env:BACALT_SKILLS_NO_SCHEDULE) { return }
-    $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update"
+    if ($env:BACALT_NO_SCHEDULE) { return }
+    $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update background"
 
     # conhost --headless runs the task without opening a window, even when
     # Windows Terminal is the default terminal. It exists from Windows 10 1809.
@@ -347,11 +478,11 @@
     $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
 
-    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $atLogOn) -Settings $settings -Principal $principal -Description 'Downloads the latest BacAlt skills every hour.' -Force -ErrorAction Stop | Out-Null
+    Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger @($hourly, $atLogOn) -Settings $settings -Principal $principal -Description 'Downloads the latest BacAlt skills and tools every hour.' -Force -ErrorAction Stop | Out-Null
   }
 
   function Invoke-Setup {
-    Write-Host 'Installing the BacAlt skills...'
+    Write-Host 'Installing the BacAlt skills and tools...'
     New-Item -ItemType Directory -Force -Path $Base | Out-Null
     if (-not $ArchiveDir) {
       $gh = Confirm-Gh
@@ -359,11 +490,11 @@
     }
 
     $sha = Get-RemoteSha
-    if (-not $sha) { throw "couldn't look up the latest skills. Check your internet connection and run the command again." }
+    if (-not $sha) { throw "couldn't look up the latest version. Check your internet connection and run the command again." }
     if ($sha -ne (Get-CurrentSha)) {
-      Write-Host 'Downloading the skills...'
+      Write-Host 'Downloading the skills and tools...'
       if (-not (Install-Snapshot $sha)) {
-        throw "couldn't download the skills ($($State.Output)). Check your internet connection and run the command again."
+        throw "couldn't download the skills and tools ($($State.Output)). Check your internet connection and run the command again."
       }
     }
 
@@ -372,6 +503,8 @@
     }
 
     Sync-Link -ShowSkipped
+    Remove-OldLayout -Setup
+    $toolsOk = Invoke-Tools 'update'
 
     $scheduled = $true
     try {
@@ -389,8 +522,11 @@
     } else {
       Write-Host "Done. There are no skills yet. They arrive by themselves once they're added." -ForegroundColor Green
     }
+    if (-not $toolsOk) {
+      Write-Host "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair" -ForegroundColor Yellow
+    }
     if ($scheduled) {
-      Write-Host 'This PC checks for new and changed skills every hour.'
+      Write-Host 'This PC checks for new and changed skills and tools every hour.'
     }
     Write-Host 'Start a new thread in T3 Code to use them.'
   }
@@ -404,7 +540,11 @@
       Write-Note 'Updated the installer'
       $env:BACALT_REFRESHED = '1'
       try {
-        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update
+        if ($State.Background) {
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update background
+        } else {
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $Self update
+        }
       } finally {
         Remove-Item Env:BACALT_REFRESHED -ErrorAction SilentlyContinue
       }
@@ -424,29 +564,37 @@
     }
     if ($sha -ne (Get-CurrentSha)) {
       if (Install-Snapshot $sha) {
-        Write-Note ('Updated the skills to ' + $sha.Substring(0, [Math]::Min(7, $sha.Length)))
+        Write-Note ('Updated the skills and tools to ' + $sha.Substring(0, [Math]::Min(7, $sha.Length)))
       } else {
-        Write-Note "Couldn't download the skills ($($State.Output)). Will try again in an hour."
+        Write-Note "Couldn't download the skills and tools ($($State.Output)). Will try again in an hour."
       }
     }
     Sync-Link
+    Remove-OldLayout
+    Invoke-Tools 'update' | Out-Null
   }
 
   function Invoke-Uninstall {
-    if (-not $env:BACALT_SKILLS_NO_SCHEDULE) {
+    if (-not $env:BACALT_NO_SCHEDULE) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
+      throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
     }
     foreach ($target in $Targets) {
       foreach ($entry in @(Get-ChildItem -LiteralPath $target -Force -ErrorAction SilentlyContinue)) {
-        if (Test-InsideSkillsDir (Get-LinkTarget $entry.FullName)) {
+        if (Test-OurLink (Get-LinkTarget $entry.FullName)) {
           Remove-Link $entry.FullName
           Write-Host "Removed $($entry.Name) from $target"
         }
       }
     }
+    $nodeLink = Join-Path $Runtime 'node'
+    if (Get-LinkTarget $nodeLink) { Remove-Link $nodeLink }
     Remove-Item -Recurse -Force -LiteralPath $Base -ErrorAction SilentlyContinue
     Write-Host ''
-    Write-Host 'The BacAlt skills and the hourly update are removed.'
+    Write-Host 'The BacAlt skills, tools and hourly update are removed.'
   }
 
   $failed = $false
@@ -463,7 +611,8 @@
       Write-Note "Update failed: $($_.Exception.Message)"
     } else {
       Write-Host ''
-      Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red
+      $label = if ($Mode -eq 'uninstall') { 'Uninstall stopped' } else { 'Setup stopped' }
+      Write-Host "${label}: $($_.Exception.Message)" -ForegroundColor Red
     }
   }
   # Only exit when running from a file. Under Invoke-Expression, exit would

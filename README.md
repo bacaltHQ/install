@@ -1,6 +1,6 @@
-# Install the BacAlt skills
+# Install the BacAlt skills and tools
 
-Skills teach the AI agents in T3 Code how BacAlt does certain tasks. One command installs them. After that, your computer downloads new and changed skills every hour without asking.
+Skills teach the AI agents in T3 Code how BacAlt does certain tasks. Tools help the agents work with less noise, for example by reading Word and PDF files as short text, searching PubMed and keeping long command output out of the chat. One command installs both for Claude Code and Codex. After that, your computer downloads new and changed skills and tools every hour without asking.
 
 You don't need admin rights, git or anything else installed first.
 
@@ -20,7 +20,11 @@ You don't need admin rights, git or anything else installed first.
    ```
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Command and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
-4. Terminal says "Done" and lists the skills. Start a new thread in T3 Code to use them.
+4. Terminal says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
+
+## Install on Linux
+
+Paste the Mac command into a terminal. If no browser opens, open [github.com/login/device](https://github.com/login/device) on any device and type the code the terminal shows.
 
 ## Install on Windows
 
@@ -32,7 +36,7 @@ You don't need admin rights, git or anything else installed first.
    ```
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Ctrl and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
-4. PowerShell says "Done" and lists the skills. Start a new thread in T3 Code to use them.
+4. PowerShell says "Done" and lists the skills. Restart T3 Code, then start a new thread to use them.
 
 ## Or let T3 Code do it
 
@@ -42,26 +46,38 @@ Paste this into a new T3 Code thread:
 
 ## Updates
 
-Every hour, and each time you sign in to your computer, it downloads any skill that was added or changed and removes any skill that was taken out. A changed skill shows up in T3 Code from the next new thread on.
+Every hour, and each time you sign in to your computer, it downloads any skill or tool that was added or changed and removes any that were taken out. A changed skill shows up in T3 Code from the next new thread on.
 
 ## What the command sets up
 
-- A `.bacalt` folder in your home folder, with the skills and a copy of the installer. It also holds the GitHub CLI if you didn't have it already.
+- A `.bacalt` folder in your home folder. It holds the skills and tools, a copy of the installer and the `bacalt` command. It also holds the GitHub CLI and Node.js, but only if your computer didn't have them already.
 - A link to each skill in `.claude/skills` and `.agents/skills`, where T3 Code's agents look for skills. If you already have a skill with the same name, yours stays and the BacAlt one isn't linked there.
-- The hourly update: a launchd job called `bio.bacalt.skills-update` on a Mac, and a scheduled task called "BacAlt skills update" on Windows.
-- Your GitHub sign-in, kept by the GitHub CLI in the macOS keychain or Windows Credential Manager. The installer uses it only to download the skills.
+- The tools, added to Claude Code's and Codex's settings and approved for use, so the agents don't stop to ask about them.
+- The hourly update: a launchd job called `bio.bacalt.tooling-update` on a Mac, a systemd timer or crontab line on Linux, and a scheduled task called "BacAlt tooling update" on Windows.
+- Your GitHub sign-in, kept by the GitHub CLI in the macOS keychain, the Linux keyring or Windows Credential Manager. The installer uses it only to download the skills and tools.
 
 ## If something goes wrong
 
-Run the install command again. It repairs a broken install and signs you in again when needed, and it's safe to run as many times as you like.
+If a tool is blocked or broken, the agent in T3 Code tells you, along with what to do. You can also check yourself. Open a new Terminal or PowerShell window and run:
 
-If it says your GitHub account can't open bacaltHQ/skills, accept the invitation from "Before you start", or ask a bacaltHQ admin to add your account.
+```sh
+bacalt check
+```
 
-If that doesn't help, send the update log to the person who set this up. On a Mac it's `~/Library/Logs/bacalt-skills.log`. On Windows it's `C:\Users\<your name>\.bacalt\update.log`.
+To fix what it finds, run `bacalt repair`. To download the latest version right away, run `bacalt update`.
+
+If that doesn't help, run the install command again. It repairs a broken install and signs you in again when needed, and it's safe to run as many times as you like.
+
+If it says your GitHub account can't open bacaltHQ/tooling, accept the invitation from "Before you start", or ask a bacaltHQ admin to add your account.
+
+If you're still stuck, send these files to the person who set this up:
+
+- `.bacalt/STATUS.md` in your home folder.
+- The update log: `~/Library/Logs/bacalt-tooling.log` on a Mac, `~/.local/state/bacalt/tooling.log` on Linux, or `C:\Users\<your name>\.bacalt\update.log` on Windows.
 
 ## Uninstall
 
-On a Mac, paste this into Terminal:
+On a Mac or Linux, paste this into a terminal:
 
 ```sh
 bash ~/.bacalt/install.sh uninstall
@@ -73,15 +89,23 @@ On Windows, paste this into PowerShell:
 powershell -ExecutionPolicy Bypass -File "$HOME\.bacalt\install.ps1" uninstall
 ```
 
-This removes the skills, the hourly update and the `.bacalt` folder. Your GitHub sign-in stays.
+This removes the skills, the tools, the hourly update and the `.bacalt` folder. Your GitHub sign-in stays.
 
 ## For maintainers
 
-The skills live in the private repo [bacaltHQ/skills](https://github.com/bacaltHQ/skills), whose MAINTAINING.md explains how to add one. This public repo holds only the installer, so never put anything private here.
+The skills and tools live in the private repo [bacaltHQ/tooling](https://github.com/bacaltHQ/tooling), whose MAINTAINING.md explains how to add them. This public repo holds only the installer, so never put anything private here.
 
-Every staff machine downloads `install.sh` or `install.ps1` from `main` every hour and runs it. A change merged here therefore runs on every machine within an hour. Make changes through a pull request. CI runs `test/test.sh` and `test/test.ps1` on Mac and Windows, including a real download of the GitHub CLI and a snapshot of this repo.
+The installer does the parts that need no Node.js:
 
-- Run `test/test.sh` before you push a change to `install.sh`. `GH_TOKEN=$(gh auth token) test/test.sh real` also downloads the GitHub CLI and the real skills into a throwaway home folder.
+1. It downloads the GitHub CLI when it's missing and signs the person in.
+2. It downloads a snapshot of bacaltHQ/tooling's `main` into `~/.bacalt/tooling` and links the skills.
+3. It makes sure a new enough Node.js is installed, using the version pinned in the snapshot's `tools/node.json`.
+4. It runs the snapshot's `scripts/tools/main.mjs` with `update`, or with `remove` on uninstall. It sets `BACALT_NODE` to that Node.js and `BACALT_INSTALLER` to the saved installer, which is what `bacalt update` runs.
+5. It adds the hourly job.
+
+Every machine downloads `install.sh` or `install.ps1` from `main` every hour and runs it. A change merged here therefore runs on every machine within an hour. Make changes through a pull request. CI runs `test/test.sh` on Mac and Linux and `test/test.ps1` on Windows. Each run includes real downloads of the GitHub CLI, the pinned Node.js and a snapshot of this repo.
+
+- Run `test/test.sh` before you push a change to `install.sh`. `GH_TOKEN=$(gh auth token) test/test.sh real` also does the real downloads into a throwaway home folder.
 - You can't run `test/test.ps1` on a Mac, so wait for the Windows job before you merge a change to `install.ps1`.
 - Keep `install.ps1` ASCII only, because Windows PowerShell 5.1 reads files without a byte order mark as ANSI. It must never call `exit` when piped into `iex`, because that would close the user's PowerShell window.
 - Keep the last line of `install.sh` as `main "$@"; exit $?`. Bash reads a script while it runs it, and that line stops bash from reading past it, both from a curl pipe and after an update rewrites the file.

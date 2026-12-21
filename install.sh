@@ -1,50 +1,79 @@
 #!/bin/bash
-# Installs the BacAlt skills on a Mac and keeps them up to date.
+# Installs the BacAlt skills and tools on a Mac or a Linux machine and keeps
+# them up to date.
 #
-# To install, repair or sign in again, paste this into Terminal:
+# To install, repair or sign in again, paste this into a terminal:
 #
 #   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
 #
 # After that, ~/.bacalt/install.sh takes one of these commands:
 #
 #   setup      Same as the line above.
-#   update     Download new skills and a new installer, then relink. The hourly job runs this.
-#   uninstall  Remove the skills, the hourly job and ~/.bacalt.
+#   update     Download a new installer and a new snapshot, relink the skills
+#              and update the tools. The hourly job and `bacalt update` run this.
+#   uninstall  Remove the skills, the tools, the hourly job and ~/.bacalt.
 #
 # Everything lives in ~/.bacalt:
 #
 #   bin/gh       The GitHub CLI, downloaded only when gh isn't installed. It signs
-#                in through the browser and keeps the sign-in in the login keychain.
-#   skills/      The latest snapshot of the private bacaltHQ/skills repo.
+#                in through the browser and keeps the sign-in in the keychain.
+#   tooling/     The latest snapshot of the private bacaltHQ/tooling repo.
+#   runtime/     Node.js for the tools, downloaded only when the one on PATH is
+#                too old, and checked against nodejs.org's checksums.
 #   install.sh   This script, refreshed from GitHub on every update.
 #
-# Each folder in ~/.bacalt/skills/skills is linked into ~/.claude/skills (Claude
-# Code) and ~/.agents/skills (Codex), which T3 Code reads. A launchd job runs
-# update every hour. No step needs admin rights or git.
+# Each folder in ~/.bacalt/tooling/skills is linked into ~/.claude/skills
+# (Claude Code) and ~/.agents/skills (Codex), which T3 Code reads. Then the
+# snapshot's scripts/tools/main.mjs installs and checks the tools listed in its
+# tools/tools.json. An hourly job runs update: a launchd agent on a Mac, and a
+# systemd user timer, or a crontab line, on Linux. No step needs admin rights
+# or git.
 #
-# test/test.sh sets BACALT_SKILLS_ARCHIVE_DIR, BACALT_INSTALLER_URL,
-# BACALT_SKILLS_NO_SCHEDULE, BACALT_SKILLS_REPO and BACALT_GH_DOWNLOAD.
+# test/test.sh sets BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL, BACALT_REPO,
+# BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD and BACALT_IGNORE_SYSTEM_NODE.
+# BACALT_SKIP_TOOLS=1 installs the skills alone.
 
 set -euo pipefail
 
 INSTALLER_URL="${BACALT_INSTALLER_URL:-https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh}"
-SKILLS_REPO="${BACALT_SKILLS_REPO:-bacaltHQ/skills}"
-ARCHIVE_DIR="${BACALT_SKILLS_ARCHIVE_DIR:-}"
+REPO="${BACALT_REPO:-bacaltHQ/tooling}"
+ARCHIVE_DIR="${BACALT_ARCHIVE_DIR:-}"
 BRANCH="main"
 GH_FALLBACK_VERSION="2.108.0"
 
 BASE="$HOME/.bacalt"
 SELF="$BASE/install.sh"
-SNAPSHOT="$BASE/skills"
+SNAPSHOT="$BASE/tooling"
 SKILLS_DIR="$SNAPSHOT/skills"
 SHA_FILE="$SNAPSHOT/.bacalt-sha"
 BIN="$BASE/bin"
-LABEL="bio.bacalt.skills-update"
+RUNTIME="$BASE/runtime"
+LABEL="bio.bacalt.tooling-update"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG="$HOME/Library/Logs/bacalt-skills.log"
+UNIT="bacalt-tooling-update"
+UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+CRON_MARK="# bacalt-tooling-update"
 TARGETS=("$HOME/.claude/skills" "$HOME/.agents/skills")
 
-export PATH="$BIN:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+case "$(uname -s)" in
+  Darwin)
+    OS="mac"
+    MACHINE="This Mac"
+    LOG="$HOME/Library/Logs/bacalt-tooling.log"
+    ;;
+  Linux)
+    OS="linux"
+    MACHINE="This computer"
+    LOG="${XDG_STATE_HOME:-$HOME/.local/state}/bacalt/tooling.log"
+    ;;
+  *)
+    OS="other"
+    MACHINE="This computer"
+    LOG="$BASE/tooling.log"
+    ;;
+esac
+
+export PATH="$BIN:/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
 
 say() {
   if [ -t 1 ]; then
@@ -62,10 +91,16 @@ die() {
 
 # Downloads the GitHub CLI into ~/.bacalt/bin.
 install_gh() {
-  local arch version tmp found
+  local os arch ext version tmp found
+  case "$OS" in
+    mac) os="macOS" ext="zip" ;;
+    linux) os="linux" ext="tar.gz" ;;
+    *) return 1 ;;
+  esac
   case "$(uname -m)" in
-    arm64) arch="arm64" ;;
-    *) arch="amd64" ;;
+    arm64 | aarch64) arch="arm64" ;;
+    x86_64 | amd64) arch="amd64" ;;
+    *) return 1 ;;
   esac
   version="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest 2>/dev/null || true)"
   version="${version##*/v}"
@@ -76,10 +111,14 @@ install_gh() {
 
   say "Downloading the GitHub CLI $version..."
   tmp="$(mktemp -d "$BASE/.gh.XXXXXX")" || return 1
-  if ! curl -fsSL -o "$tmp/gh.zip" "https://github.com/cli/cli/releases/download/v$version/gh_${version}_macOS_${arch}.zip" ||
-    ! unzip -q -o "$tmp/gh.zip" -d "$tmp"; then
+  if ! curl -fsSL -o "$tmp/gh.$ext" "https://github.com/cli/cli/releases/download/v$version/gh_${version}_${os}_${arch}.$ext"; then
     rm -rf "$tmp"
     return 1
+  fi
+  if [ "$ext" = "zip" ]; then
+    unzip -q -o "$tmp/gh.$ext" -d "$tmp" || { rm -rf "$tmp"; return 1; }
+  else
+    tar -xzf "$tmp/gh.$ext" -C "$tmp" || { rm -rf "$tmp"; return 1; }
   fi
   found="$(find "$tmp" -type f -path '*/bin/gh' | head -n 1)"
   if [ -z "$found" ]; then
@@ -99,23 +138,39 @@ ensure_gh() {
 }
 
 can_read() {
-  gh api "repos/$SKILLS_REPO" --silent >/dev/null 2>&1
+  gh api "repos/$REPO" --silent >/dev/null 2>&1
+}
+
+has_clipboard() {
+  [ "$OS" = "mac" ] && return 0
+  command -v wl-copy >/dev/null 2>&1 || command -v xclip >/dev/null 2>&1 || command -v xsel >/dev/null 2>&1
 }
 
 sign_in() {
+  local paste="Command and V" flags=()
+  [ "$OS" = "mac" ] || paste="Ctrl and V"
   say ""
   say "Sign in to GitHub:"
-  say "  1. Your browser opens the GitHub device page."
-  say "  2. The code shown below is already copied. Paste it there with Command and V."
+  say "  1. Open https://github.com/login/device in your browser. It opens by itself on most computers."
+  if has_clipboard; then
+    say "  2. The code shown below is already copied. Paste it there with $paste."
+    flags+=(--clipboard)
+  else
+    say "  2. Type the code shown below there."
+  fi
   say "  3. Click Continue, then Authorize GitHub CLI."
-  say "Terminal waits here until you're done."
+  say "This window waits here until you're done."
   say ""
-  open "https://github.com/login/device" >/dev/null 2>&1 || true
+  if [ "$OS" = "mac" ]; then
+    open "https://github.com/login/device" >/dev/null 2>&1 || true
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "https://github.com/login/device" >/dev/null 2>&1 || true
+  fi
   # No terminal input, so gh prints the code and waits instead of asking questions.
-  gh auth login --hostname github.com --git-protocol https --web --clipboard </dev/null
+  gh auth login --hostname github.com --git-protocol https --web ${flags[@]+"${flags[@]}"} </dev/null
 }
 
-# Makes sure this Mac's GitHub sign-in can read the skills repo.
+# Makes sure this machine's GitHub sign-in can read the tooling repo.
 ensure_access() {
   if can_read; then
     return 0
@@ -128,7 +183,7 @@ ensure_access() {
   fi
   local login
   login="$(gh api user --jq .login 2>/dev/null || true)"
-  die "the GitHub account ${login:-you signed in with} can't open $SKILLS_REPO yet.
+  die "the GitHub account ${login:-you signed in with} can't open $REPO yet.
   - If a bacaltHQ admin invited you, accept the invitation at https://github.com/orgs/bacaltHQ/invitation, then run the command again.
   - If not, send your GitHub username (${login:-shown on github.com}) to a bacaltHQ admin and ask for access.
   - To sign in with a different account, run this, then the command again:
@@ -139,7 +194,7 @@ remote_sha() {
   if [ -n "$ARCHIVE_DIR" ]; then
     cat "$ARCHIVE_DIR/sha"
   else
-    gh api "repos/$SKILLS_REPO/commits/$BRANCH" --jq .sha
+    gh api "repos/$REPO/commits/$BRANCH" --jq .sha
   fi
 }
 
@@ -147,17 +202,17 @@ current_sha() {
   cat "$SHA_FILE" 2>/dev/null || true
 }
 
-# Downloads the skills at commit $1 and swaps them in for the current copy.
+# Downloads the repo at commit $1 and swaps it in for the current snapshot.
 install_snapshot() {
   local sha="$1" tmp top
   tmp="$(mktemp -d "$BASE/.download.XXXXXX")" || return 1
   if [ -n "$ARCHIVE_DIR" ]; then
-    cp "$ARCHIVE_DIR/skills.tar.gz" "$tmp/skills.tar.gz" || { rm -rf "$tmp"; return 1; }
+    cp "$ARCHIVE_DIR/snapshot.tar.gz" "$tmp/snapshot.tar.gz" || { rm -rf "$tmp"; return 1; }
   else
-    gh api "repos/$SKILLS_REPO/tarball/$sha" >"$tmp/skills.tar.gz" || { rm -rf "$tmp"; return 1; }
+    gh api "repos/$REPO/tarball/$sha" >"$tmp/snapshot.tar.gz" || { rm -rf "$tmp"; return 1; }
   fi
   mkdir "$tmp/new"
-  if ! tar -xzf "$tmp/skills.tar.gz" -C "$tmp/new"; then
+  if ! tar -xzf "$tmp/snapshot.tar.gz" -C "$tmp/new"; then
     rm -rf "$tmp"
     return 1
   fi
@@ -174,8 +229,8 @@ install_snapshot() {
   rm -rf "$tmp"
 }
 
-# Saves the latest installer as ~/.bacalt/install.sh. Prints nothing and
-# returns 1 when the download fails or isn't valid bash.
+# Saves the latest installer as ~/.bacalt/install.sh. Returns 0 when it changed,
+# 2 when it's the same, and 1 when the download fails or isn't valid bash.
 fetch_installer() {
   local tmp
   tmp="$(mktemp "$BASE/.install.XXXXXX")" || return 1
@@ -206,8 +261,10 @@ link_all() {
     for entry in "$target"/*; do
       dest="$(link_target "$entry")"
       case "$dest" in
-        "$SKILLS_DIR"/*)
-          if [ ! -e "$dest" ]; then
+        "$BASE"/*/skills/*)
+          # A link into the first version's snapshot stays until this
+          # version's snapshot exists, so an offline machine keeps its skills.
+          if [ ! -e "$dest" ] || { [ -f "$SHA_FILE" ] && [ "${dest#"$SKILLS_DIR"/}" = "$dest" ]; }; then
             rm "$entry"
             say "Removed $(basename "$entry") from $target"
           fi
@@ -249,7 +306,90 @@ installed_names() {
   printf '%s' "${names#, }"
 }
 
-schedule() {
+json_field() {
+  sed -n "s/.*\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -n 1
+}
+
+# True when the Node.js at $1 is at least version $2.
+node_at_least() {
+  "$1" -e 'const [a,b]=[process.versions.node,process.argv[1]].map(v=>v.split(".").map(Number));process.exit(((a[0]-b[0])||(a[1]-b[1])||(a[2]-b[2]))>=0?0:1)' "$2" >/dev/null 2>&1
+}
+
+sha256_of() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    sha256sum "$1" | cut -d' ' -f1
+  fi
+}
+
+# Sets NODE to a Node.js the tools can use: the one on PATH when it's new
+# enough, otherwise the pinned version downloaded into ~/.bacalt/runtime.
+ensure_node() {
+  local spec="$SNAPSHOT/tools/node.json" version minimum os arch name url work expected actual system
+  version="$(json_field "$spec" version)"
+  minimum="$(json_field "$spec" minimum)"
+  [ -n "$version" ] && [ -n "$minimum" ] || { say "Can't read $spec."; return 1; }
+
+  system="$(command -v node 2>/dev/null || true)"
+  if [ -z "${BACALT_IGNORE_SYSTEM_NODE:-}" ] && [ -n "$system" ] && node_at_least "$system" "$minimum"; then
+    NODE="$system"
+    return 0
+  fi
+  NODE="$RUNTIME/node/bin/node"
+  if [ -x "$NODE" ] && "$NODE" --version 2>/dev/null | grep -qx "v$version"; then
+    return 0
+  fi
+
+  case "$OS" in mac) os="darwin" ;; linux) os="linux" ;; *) return 1 ;; esac
+  case "$(uname -m)" in
+    arm64 | aarch64) arch="arm64" ;;
+    x86_64 | amd64) arch="x64" ;;
+    *) say "No Node.js download for $(uname -m)."; return 1 ;;
+  esac
+  name="node-v$version-$os-$arch"
+  url="https://nodejs.org/dist/v$version"
+  say "Downloading Node.js $version, which the tools need..."
+  work="$(mktemp -d "$BASE/.node.XXXXXX")" || return 1
+  if ! curl -fsSL "$url/$name.tar.gz" -o "$work/$name.tar.gz" || ! curl -fsSL "$url/SHASUMS256.txt" -o "$work/SHASUMS256.txt"; then
+    rm -rf "$work"
+    say "Couldn't download Node.js from nodejs.org."
+    return 1
+  fi
+  expected="$(grep " $name.tar.gz\$" "$work/SHASUMS256.txt" | cut -d' ' -f1)"
+  actual="$(sha256_of "$work/$name.tar.gz")"
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -rf "$work"
+    say "The Node.js download failed its checksum check, so it wasn't installed."
+    return 1
+  fi
+  mkdir -p "$RUNTIME"
+  # The runtime link moves only to a Node.js that unpacked and runs, so a
+  # failed download never replaces a working one.
+  if ! tar -xzf "$work/$name.tar.gz" -C "$RUNTIME" ||
+    ! "$RUNTIME/$name/bin/node" --version 2>/dev/null | grep -qx "v$version"; then
+    rm -rf "$work" "${RUNTIME:?}/$name"
+    say "Couldn't unpack Node.js $version."
+    return 1
+  fi
+  rm -rf "$work"
+  # -n replaces the old link itself. mv would follow it into the old folder.
+  ln -sfn "$RUNTIME/$name" "$RUNTIME/node"
+  "$NODE" --version 2>/dev/null | grep -qx "v$version"
+}
+
+# Runs the snapshot's scripts/tools/main.mjs: update, repair, check or remove.
+run_tools() {
+  [ -z "${BACALT_SKIP_TOOLS:-}" ] || return 0
+  [ -f "$SNAPSHOT/scripts/tools/main.mjs" ] || return 0
+  if ! ensure_node; then
+    say "WARNING: the BacAlt tools need Node.js $(json_field "$SNAPSHOT/tools/node.json" minimum) or later, and setup couldn't install it."
+    return 1
+  fi
+  BACALT_NODE="$NODE" BACALT_INSTALLER="$SELF" "$NODE" "$SNAPSHOT/scripts/tools/main.mjs" "$@"
+}
+
+schedule_mac() {
   mkdir -p "$(dirname "$PLIST")" "$(dirname "$LOG")"
   cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -275,18 +415,119 @@ schedule() {
 </dict>
 </plist>
 EOF
-  if [ -n "${BACALT_SKILLS_NO_SCHEDULE:-}" ]; then
+  if [ -n "${BACALT_NO_SCHEDULE:-}" ]; then
     return 0
   fi
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   launchctl bootstrap "gui/$(id -u)" "$PLIST"
 }
 
+has_systemd_user() {
+  command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1
+}
+
+remove_unit_files() {
+  rm -f "$UNIT_DIR/$UNIT.service" "$UNIT_DIR/$UNIT.timer"
+}
+
+remove_cron_lines() {
+  if command -v crontab >/dev/null 2>&1 && crontab -l 2>/dev/null | grep -q "$CRON_MARK"; then
+    { crontab -l 2>/dev/null | grep -v "$CRON_MARK" || true; } | crontab -
+  fi
+}
+
+# A systemd user timer where systemd runs a user session, which covers most
+# desktops and servers. Otherwise an hourly crontab line.
+schedule_linux() {
+  mkdir -p "$UNIT_DIR" "$(dirname "$LOG")"
+  cat >"$UNIT_DIR/$UNIT.service" <<EOF
+[Unit]
+Description=Download the latest BacAlt skills and tools
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $SELF update
+StandardOutput=append:$LOG
+StandardError=append:$LOG
+EOF
+  cat >"$UNIT_DIR/$UNIT.timer" <<EOF
+[Unit]
+Description=Run the BacAlt skills and tools update every hour
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  if [ -n "${BACALT_NO_SCHEDULE:-}" ]; then
+    return 0
+  fi
+  if has_systemd_user; then
+    systemctl --user daemon-reload
+    systemctl --user enable --now "$UNIT.timer" >/dev/null 2>&1
+    remove_cron_lines
+    return 0
+  fi
+  remove_unit_files
+  if command -v crontab >/dev/null 2>&1; then
+    {
+      crontab -l 2>/dev/null | grep -v "$CRON_MARK" || true
+      printf '@hourly /bin/bash %s update >>%s 2>&1 %s\n' "$SELF" "$LOG" "$CRON_MARK"
+      printf '@reboot /bin/bash %s update >>%s 2>&1 %s\n' "$SELF" "$LOG" "$CRON_MARK"
+    } | crontab -
+    return 0
+  fi
+  return 1
+}
+
+schedule() {
+  case "$OS" in
+    mac) schedule_mac ;;
+    linux) schedule_linux ;;
+    *) return 1 ;;
+  esac
+}
+
 unschedule() {
-  if [ -z "${BACALT_SKILLS_NO_SCHEDULE:-}" ]; then
+  if [ "$OS" = "linux" ]; then
+    if [ -z "${BACALT_NO_SCHEDULE:-}" ]; then
+      if has_systemd_user; then
+        systemctl --user disable --now "$UNIT.timer" >/dev/null 2>&1 || true
+      fi
+      remove_cron_lines
+    fi
+    remove_unit_files
+    if [ -z "${BACALT_NO_SCHEDULE:-}" ] && has_systemd_user; then
+      systemctl --user daemon-reload || true
+    fi
+    return 0
+  fi
+  if [ -z "${BACALT_NO_SCHEDULE:-}" ]; then
     launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
   fi
   rm -f "$PLIST"
+}
+
+# The first version of this installer kept its snapshot in ~/.bacalt/skills
+# and ran a job called bio.bacalt.skills-update. link_all re-points the links;
+# this removes the rest. The old job stops only during setup, because the
+# hourly update may be running as that job, and it runs this same script.
+remove_old_layout() {
+  if [ -f "$SHA_FILE" ] && [ -f "$BASE/skills/.bacalt-sha" ]; then
+    rm -rf "${BASE:?}/skills"
+  fi
+  if [ "${1:-}" = "setup" ] && [ "$OS" = "mac" ]; then
+    local old="$HOME/Library/LaunchAgents/bio.bacalt.skills-update.plist"
+    if [ -f "$old" ]; then
+      if [ -z "${BACALT_NO_SCHEDULE:-}" ]; then
+        launchctl bootout "gui/$(id -u)/bio.bacalt.skills-update" >/dev/null 2>&1 || true
+      fi
+      rm -f "$old"
+    fi
+  fi
 }
 
 trim_log() {
@@ -296,9 +537,9 @@ trim_log() {
 }
 
 cmd_setup() {
-  [ "$(uname -s)" = "Darwin" ] || die "this installer is for Mac. On Windows, use the PowerShell command from https://github.com/bacaltHQ/install."
+  [ "$OS" != "other" ] || die "this installer is for Mac and Linux. On Windows, use the PowerShell command from https://github.com/bacaltHQ/install."
 
-  say "Installing the BacAlt skills..."
+  say "Installing the BacAlt skills and tools..."
   mkdir -p "$BASE"
   if [ -z "$ARCHIVE_DIR" ]; then
     ensure_gh
@@ -306,10 +547,10 @@ cmd_setup() {
   fi
 
   local sha
-  sha="$(remote_sha)" || die "couldn't look up the latest skills. Check your internet connection and run the command again."
+  sha="$(remote_sha)" || die "couldn't look up the latest version. Check your internet connection and run the command again."
   if [ "$sha" != "$(current_sha)" ]; then
-    say "Downloading the skills..."
-    install_snapshot "$sha" || die "couldn't download the skills. Check your internet connection and run the command again."
+    say "Downloading the skills and tools..."
+    install_snapshot "$sha" || die "couldn't download the skills and tools. Check your internet connection and run the command again."
   fi
 
   local saved=0
@@ -319,7 +560,11 @@ cmd_setup() {
   fi
 
   link_all verbose
-  schedule
+  remove_old_layout setup
+
+  local tools_ok=1 scheduled=1
+  run_tools update || tools_ok=0
+  schedule || scheduled=0
 
   local names
   names="$(installed_names)"
@@ -329,7 +574,14 @@ cmd_setup() {
   else
     say "Done. There are no skills yet. They arrive by themselves once they're added."
   fi
-  say "This Mac checks for new and changed skills every hour."
+  if [ "$tools_ok" = 0 ]; then
+    say "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair"
+  fi
+  if [ "$scheduled" = 1 ]; then
+    say "$MACHINE checks for new and changed skills and tools every hour."
+  else
+    say "WARNING: couldn't set up the hourly update. Run the command again, or ask IT."
+  fi
   say "Start a new thread in T3 Code to use them."
 }
 
@@ -358,32 +610,45 @@ cmd_update() {
   fi
   if [ "$sha" != "$(current_sha)" ]; then
     if install_snapshot "$sha"; then
-      say "Updated the skills to ${sha:0:7}"
+      say "Updated the skills and tools to ${sha:0:7}"
     else
-      say "Couldn't download the skills. Will try again in an hour."
+      say "Couldn't download the skills and tools. Will try again in an hour."
     fi
   fi
   link_all
+  remove_old_layout
+  run_tools update || true
 }
 
 cmd_uninstall() {
   unschedule
+  if [ "$OS" = "mac" ]; then
+    if [ -z "${BACALT_NO_SCHEDULE:-}" ]; then
+      launchctl bootout "gui/$(id -u)/bio.bacalt.skills-update" >/dev/null 2>&1 || true
+    fi
+    rm -f "$HOME/Library/LaunchAgents/bio.bacalt.skills-update.plist"
+  fi
+  if [ -d "$SNAPSHOT" ] && ! run_tools remove; then
+    say ""
+    say "Couldn't remove every tool, so $BASE stays for another try. The reason is above."
+    say "Run the uninstall command again, or ask IT."
+    exit 1
+  fi
   local target entry dest
   for target in "${TARGETS[@]}"; do
     for entry in "$target"/*; do
       dest="$(link_target "$entry")"
       case "$dest" in
-        "$SKILLS_DIR"/*)
+        "$BASE"/*)
           rm "$entry"
           say "Removed $(basename "$entry") from $target"
           ;;
       esac
     done
   done
-  rm -rf "$SNAPSHOT" "$BIN" "$SELF" "$BASE"/.download.* "$BASE"/.install.* "$BASE"/.gh.*
-  rmdir "$BASE" 2>/dev/null || true
+  rm -rf "${BASE:?}"
   say ""
-  say "The BacAlt skills and the hourly update are removed."
+  say "The BacAlt skills, tools and hourly update are removed."
 }
 
 main() {
