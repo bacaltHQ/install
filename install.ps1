@@ -210,6 +210,27 @@
     return ''
   }
 
+  # The token from `gh auth token`, from stdout only. For a token that expires,
+  # gh 2.108 and later first writes a warning to stderr ("This token will
+  # expire..."). Invoke-Native merges stderr into its output, and a header
+  # holding that warning fails with "Specified value has invalid CRLF
+  # characters".
+  function Get-GhToken {
+    $gh = Get-Gh
+    if (-not $gh) { return $null }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      $lines = @(& $gh auth token --hostname github.com 2>$null)
+      if ($LASTEXITCODE -ne 0) { return $null }
+      return (@($lines | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^\S+$' }) | Select-Object -Last 1)
+    } catch {
+      return $null
+    } finally {
+      $ErrorActionPreference = $previous
+    }
+  }
+
   # Downloads the repo at commit $Sha and swaps it in for the current snapshot.
   function Install-Snapshot([string]$Sha) {
     $tmp = New-TempDir '.download.'
@@ -218,9 +239,10 @@
       if ($ArchiveDir) {
         Copy-Item -LiteralPath (Join-Path $ArchiveDir 'snapshot.zip') -Destination $zip
       } else {
-        if (-not (Invoke-Native (Get-Gh) @('auth', 'token', '--hostname', 'github.com'))) { throw 'not signed in to GitHub' }
+        $token = Get-GhToken
+        if (-not $token) { throw 'not signed in to GitHub' }
         # GitHub answers with a redirect to a download link that carries its own token.
-        $headers = @{ Authorization = "Bearer $($State.Output)"; Accept = 'application/vnd.github+json' }
+        $headers = @{ Authorization = "Bearer $token"; Accept = 'application/vnd.github+json' }
         Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/$Repo/zipball/$Sha" -Headers $headers -OutFile $zip
       }
       $new = Join-Path $tmp 'new'

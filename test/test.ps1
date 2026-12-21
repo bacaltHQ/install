@@ -251,6 +251,22 @@ try {
   Check 'the first good update moves the link to the new snapshot' { Test-PointsTo $oldLink (Join-Path $oldBase 'tooling\skills\old') }
   Check 'the first good update removes the old snapshot' { Test-Gone (Join-Path $oldBase 'skills') }
 
+  Write-Host '== the GitHub token'
+  # gh 2.108 and later writes a warning to stderr before an expiring token.
+  # Only the token on stdout may reach the Authorization header. CI signs in
+  # with GH_TOKEN, which gets no warning, so this runs Get-GhToken on its own
+  # against a fake gh.
+  $parsed = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+  $tokenFunction = $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-GhToken' }, $true)
+  $fakeGh = Join-Path $Tmp 'fake-gh.cmd'
+  Set-Content -LiteralPath $fakeGh -Encoding ASCII -Value @(
+    '@echo off',
+    'echo ! This token will expire on 2027-01-01T00:00:00Z, or may be revoked before that time as a result of an expected refresh. 1>&2',
+    'echo ghu_faketoken123'
+  )
+  $token = & ([scriptblock]::Create("function Get-Gh { '$fakeGh' }" + "`n" + $tokenFunction.Extent.Text + "`n" + 'Get-GhToken'))
+  Check 'the GitHub token leaves out the warning gh writes to stderr' { $token -eq 'ghu_faketoken123' }
+
   if ($args.Count -gt 0 -and $args[0] -eq 'real') {
     if (-not $env:GH_TOKEN) { throw 'test.ps1 real needs GH_TOKEN' }
 
