@@ -80,7 +80,7 @@ You don't need git or anything else installed first. On a Mac or Linux computer 
 2. Send your GitHub username to a bacaltHQ admin and ask for access to the BacAlt skills.
 3. Accept the invitation. It arrives by email, and it's also at [github.com/orgs/bacaltHQ/invitation](https://github.com/orgs/bacaltHQ/invitation).
 4. Ask a BacAlt admin for your team key. They create it for you on the team proxy's Fair Share page. The install command asks you to paste it.
-5. Install T3 Code and open it once, so the command can set up its Antigravity models too.
+5. Install T3 Code and open it once, so the command can turn on Antigravity in it too. If you forget, the hourly update does it after you first open T3 Code.
 
 ### Install on a Mac
 
@@ -126,7 +126,7 @@ Every hour, and each time you sign in to your computer, it downloads any skill o
 
 - A `.bacalt` folder in your home folder. It holds the skills and tools, a copy of the installer and the `bacalt` command. It also holds the GitHub CLI and Node.js, but only if your computer didn't have them already.
 - A link to each skill in `.claude/skills` and `.agents/skills`, where T3 Code's agents look for skills. If you already have a skill with the same name, yours stays and the BacAlt one isn't linked there.
-- Claude Code, Codex and the Antigravity CLI, if they were missing, each from its maker's own installer. Fair Share's setup script connects them, and T3 Code's Antigravity provider, to the BacAlt team proxy. It saves your team key in `~/.config/fairshare/key` on a Mac or Linux, and in the `FAIRSHARE_KEY` user variable on Windows. When the proxy moves to a new Fair Share version, the hourly update runs that script again.
+- Claude Code, Codex and the Antigravity CLI, if they were missing, each from its maker's own installer. Fair Share's setup script connects them to the BacAlt team proxy. It also turns on T3 Code's Antigravity provider, connects it to the proxy and hides the Antigravity models the proxy doesn't serve. It saves your team key in `~/.config/fairshare/key` on a Mac or Linux, and in the `FAIRSHARE_KEY` user variable on Windows. The hourly update runs that script again when the proxy moves to a new Fair Share version, when T3 Code is opened for the first time, and when T3 Code's list of Antigravity models changes.
 - The tools, added to Claude Code's and Codex's settings and approved for use, so the agents don't stop to ask about them.
 - The hourly update: a launchd job called `bio.bacalt.tooling-update` on a Mac, a systemd timer or crontab line on Linux, and a scheduled task called "BacAlt tooling update" on Windows.
 - Your GitHub sign-in, kept by the GitHub CLI in the macOS keychain, the Linux keyring or Windows Credential Manager. The installer uses it only to download the skills and tools.

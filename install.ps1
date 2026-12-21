@@ -73,6 +73,8 @@
   $Proxy = $Proxy.TrimEnd('/')
   $FsDir = Join-Path $UserHome '.config\fairshare'
   $FsScriptsFile = Join-Path $Base 'fairshare-scripts'
+  $FsT3File = Join-Path $Base 'fairshare-t3'
+  $T3Home = if ($env:T3CODE_HOME) { $env:T3CODE_HOME } else { Join-Path $UserHome '.t3' }
   $FsScriptsPattern = '^https://raw\.githubusercontent\.com/isinghmitesh/cli-proxy-plugins/fairshare-v[0-9]+\.[0-9]+\.[0-9]+/fairshare/$'
 
   # Shared state. A hashtable, so functions can write to it without scope tricks.
@@ -619,7 +621,9 @@
       Write-Note "Couldn't download Fair Share's setup script from $Scripts"
       return $false
     }
-    $vars = @{ FAIRSHARE_URL = $State.FsUrl; FAIRSHARE_KEY = $State.TeamKey; FAIRSHARE_AGY_MODEL = $State.FsAgyModel; FAIRSHARE_AGY_MODELS = $State.FsAgyModels }
+    # FAIRSHARE_ENABLE_T3_ANTIGRAVITY turns Antigravity on in T3 Code, which
+    # leaves it off by default. Fair Share versions before 0.14.0 ignore it.
+    $vars = @{ FAIRSHARE_URL = $State.FsUrl; FAIRSHARE_KEY = $State.TeamKey; FAIRSHARE_AGY_MODEL = $State.FsAgyModel; FAIRSHARE_AGY_MODELS = $State.FsAgyModels; FAIRSHARE_ENABLE_T3_ANTIGRAVITY = '1' }
     $saved = @{}
     foreach ($name in $vars.Keys) {
       $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -640,6 +644,18 @@
       foreach ($name in $vars.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
       Remove-Item -LiteralPath $script -ErrorAction SilentlyContinue
     }
+  }
+
+  # What Fair Share's setup found of T3 Code: 'none' before T3 Code has been
+  # opened, 'nocache' before it has listed Antigravity's models, then a
+  # fingerprint of that list. Fair Share sets up T3 Code's Antigravity only
+  # once T3 Code exists, and hides the models the proxy doesn't serve only once
+  # T3 Code has listed them, so a change here calls for another run.
+  function Get-T3State {
+    if (-not (Test-Path -LiteralPath (Join-Path $T3Home 'userdata'))) { return 'none' }
+    $cache = Join-Path $T3Home 'caches\antigravity.json'
+    if (Test-Path -LiteralPath $cache) { return (Get-FileHash -LiteralPath $cache).Hash.ToLower() }
+    return 'nocache'
   }
 
   # The vendor installers add the agents to the user PATH, which this process
@@ -679,6 +695,7 @@
       return $false
     }
     Write-Host 'Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy...'
+    $t3 = Get-T3State
     $ok = Invoke-FairShare $scripts
     Update-ProcessPath
     if (-not $ok) {
@@ -686,22 +703,30 @@
       return $false
     }
     Set-Content -LiteralPath $FsScriptsFile -Value $scripts
+    Set-Content -LiteralPath $FsT3File -Value $t3
+    if ($t3 -eq 'none') {
+      Write-Host "T3 Code hasn't been opened on this PC yet, so Antigravity isn't set up in it. Open T3 Code once. The hourly update then sets it up."
+    }
     return $true
   }
 
   # Runs Fair Share's setup again, installing nothing, once the proxy moves to
-  # a new Fair Share version. Every run backs up each file it changes, so it
-  # doesn't run every hour.
+  # a new Fair Share version or Get-T3State changes. Every run backs up each
+  # file it changes, so it doesn't run every hour.
   function Update-TeamProxy {
     if ($env:BACALT_SKIP_FAIRSHARE -or -not (Test-Path -LiteralPath $FsScriptsFile)) { return }
     Get-TeamKey
     if (-not $State.TeamKey) { return }
     $scripts = Get-FsScriptsUrl
-    if (-not $scripts -or $scripts -eq (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim()) { return }
+    if (-not $scripts) { return }
+    $t3 = Get-T3State
+    $savedT3 = if (Test-Path -LiteralPath $FsT3File) { (Get-Content -LiteralPath $FsT3File -Raw).Trim() } else { '' }
+    if ($scripts -eq (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim() -and $t3 -eq $savedT3) { return }
     if ((Get-FsSettings) -ne 0) { return }
     $tag = ($scripts.TrimEnd('/') -split '/')[-2]
     if (Invoke-FairShare $scripts '-NoInstall') {
       Set-Content -LiteralPath $FsScriptsFile -Value $scripts
+      Set-Content -LiteralPath $FsT3File -Value $t3
       Write-Note "Updated the BacAlt team proxy setup to $tag"
     } else {
       Write-Note "Couldn't update the BacAlt team proxy setup to $tag. Will try again in an hour."

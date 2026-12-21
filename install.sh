@@ -63,6 +63,8 @@ PROXY="${FAIRSHARE_URL:-https://proxy.tail.bacalt.ai}"
 PROXY="${PROXY%/}"
 FS_DIR="$HOME/.config/fairshare"
 FS_SCRIPTS_FILE="$BASE/fairshare-scripts"
+FS_T3_FILE="$BASE/fairshare-t3"
+T3_HOME="${T3CODE_HOME:-$HOME/.t3}"
 FS_SCRIPTS_PATTERN='^https://raw\.githubusercontent\.com/isinghmitesh/cli-proxy-plugins/fairshare-v[0-9]+\.[0-9]+\.[0-9]+/fairshare/$'
 
 case "$(uname -s)" in
@@ -627,16 +629,33 @@ fs_run() {
     say "Couldn't download Fair Share's setup script from $scripts"
     return 1
   fi
-  FAIRSHARE_URL="$FS_URL" FAIRSHARE_KEY="$TEAM_KEY" FAIRSHARE_AGY_MODEL="$FS_AGY_MODEL" FAIRSHARE_AGY_MODELS="$FS_AGY_MODELS" \
+  # FAIRSHARE_ENABLE_T3_ANTIGRAVITY turns Antigravity on in T3 Code, which
+  # leaves it off by default. Fair Share versions before 0.14.0 ignore it.
+  FAIRSHARE_URL="$FS_URL" FAIRSHARE_KEY="$TEAM_KEY" FAIRSHARE_AGY_MODEL="$FS_AGY_MODEL" FAIRSHARE_AGY_MODELS="$FS_AGY_MODELS" FAIRSHARE_ENABLE_T3_ANTIGRAVITY=1 \
     PATH="$BIN:$HOME/.local/bin:$PATH" sh "$script" "$@" </dev/null || status=$?
   rm -f "$script"
   return "$status"
 }
 
+# What Fair Share's setup found of T3 Code: "none" before T3 Code has been
+# opened, "nocache" before it has listed Antigravity's models, then a
+# fingerprint of that list. Fair Share sets up T3 Code's Antigravity only once
+# T3 Code exists, and hides the models the proxy doesn't serve only once T3
+# Code has listed them, so a change here calls for another run.
+t3_state() {
+  if [ ! -d "$T3_HOME/userdata" ]; then
+    echo none
+  elif [ -f "$T3_HOME/caches/antigravity.json" ]; then
+    sha256_of "$T3_HOME/caches/antigravity.json"
+  else
+    echo nocache
+  fi
+}
+
 # Connects the agents to the team proxy during setup. When it can't, it says
 # why and returns 1, and setup goes on: the skills and tools don't need it.
 setup_team_proxy() {
-  local scripts status=0
+  local scripts t3 status=0
   [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] || return 0
   say ""
   team_key ask
@@ -667,28 +686,37 @@ setup_team_proxy() {
     return 1
   fi
   say "Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy..."
+  t3="$(t3_state)"
   if ! fs_run "$scripts"; then
     say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT."
     return 1
   fi
   printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE" || return 1
+  printf '%s\n' "$t3" >"$FS_T3_FILE"
   FS_RAN="$scripts"
+  if [ "$t3" = none ]; then
+    say "T3 Code hasn't been opened on this computer yet, so Antigravity isn't set up in it. Open T3 Code once. The hourly update then sets it up."
+  fi
 }
 
 # Runs Fair Share's setup again, installing nothing, once the proxy moves to a
-# new Fair Share version. Every run backs up each file it changes, and those
-# backups hold the key, so it doesn't run every hour.
+# new Fair Share version or t3_state changes. Every run backs up each file it
+# changes, and those backups hold the key, so it doesn't run every hour.
 refresh_team_proxy() {
-  local scripts tag
+  local scripts tag t3
   [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] && [ -f "$FS_SCRIPTS_FILE" ] || return 0
   team_key
   [ -n "$TEAM_KEY" ] || return 0
   scripts="$(fs_scripts_url)" || return 0
-  [ "$scripts" != "$(cat "$FS_SCRIPTS_FILE")" ] || return 0
+  t3="$(t3_state)"
+  if [ "$scripts" = "$(cat "$FS_SCRIPTS_FILE")" ] && [ "$t3" = "$(cat "$FS_T3_FILE" 2>/dev/null || true)" ]; then
+    return 0
+  fi
   fs_settings || return 0
   tag="${scripts%/fairshare/}"
   if fs_run "$scripts" --no-install; then
     printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE"
+    printf '%s\n' "$t3" >"$FS_T3_FILE"
     say "Updated the BacAlt team proxy setup to ${tag##*/}"
   else
     say "Couldn't update the BacAlt team proxy setup to ${tag##*/}. Will try again in an hour."
