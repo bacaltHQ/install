@@ -381,6 +381,26 @@ try {
   $token = & ([scriptblock]::Create("function Get-Gh { '$fakeGh' }" + "`n" + $tokenFunction.Extent.Text + "`n" + 'Get-GhToken'))
   Check 'the GitHub token leaves out the warning gh writes to stderr' { $token -eq 'ghu_faketoken123' }
 
+  Write-Host '== a GitHub sign-in that expires'
+  # Runs the sign-in functions on their own, with a stand-in for gh and for
+  # Start-Process, so no browser opens.
+  $signIn = foreach ($name in 'Test-SignInExpires', 'Confirm-Access', 'Invoke-SignIn') {
+    $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true).Extent.Text
+  }
+  $logins = & ([scriptblock]::Create(@'
+    $State = @{ Output = '' }
+    $Logins = New-Object System.Collections.ArrayList
+    function Test-CanRead { $true }
+    function Invoke-Native([string]$Exe, [string[]]$ArgList) {
+      $State.Output = if ($ArgList -contains '--help') { '--no-expiring[=true|false]' } elseif ($Logins.Count -eq 0) { '- Expiring token that gh refreshes automatically' } else { '- Token: x' }
+      $true
+    }
+    function Start-Process { param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
+      if ($ArgumentList) { [void]$Logins.Add($ArgumentList -join ' '); [pscustomobject]@{ ExitCode = 0 } }
+    }
+'@ + "`n" + ($signIn -join "`n") + "`n" + 'Confirm-Access gh 6> $null; Confirm-Access gh 6> $null; $Logins'))
+  Check 'setup replaces a sign-in that expires, once' { @($logins).Count -eq 1 -and "$logins" -match '--no-expiring' }
+
   Write-Host '== an hourly update that gets no answer from GitHub'
   $ghDir = Join-Path $Tmp 'ghbin'
   $env:BACALT_HOME = Join-Path $Tmp 'offlinehome'
