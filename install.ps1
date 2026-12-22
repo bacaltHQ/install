@@ -172,10 +172,18 @@
   }
 
   function Invoke-SignIn([string]$Gh) {
+    # An older gh already on the PC may lack either flag, and stops at one it
+    # doesn't know.
+    $null = Invoke-Native $Gh @('auth', 'login', '--help')
+    $help = $State.Output
     Write-Host ''
     Write-Host 'Sign in to GitHub:'
     Write-Host '  1. Your browser opens the GitHub device page.'
-    Write-Host '  2. The code shown below is already copied. Paste it there with Ctrl and V.'
+    if ($help -match '--clipboard') {
+      Write-Host '  2. The code shown below is already copied. Paste it there with Ctrl and V.'
+    } else {
+      Write-Host '  2. Type the code shown below there.'
+    }
     Write-Host '  3. Click Continue, then Authorize GitHub CLI.'
     Write-Host 'This window waits here until you are done.'
     Write-Host ''
@@ -183,11 +191,12 @@
     # No console input, so gh prints the code and waits instead of asking questions.
     $empty = [System.IO.Path]::GetTempFileName()
     try {
-      $argList = @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--clipboard')
+      $argList = @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web')
+      if ($help -match '--clipboard') { $argList += '--clipboard' }
       # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it.
       # When a renewal fails, the hourly updates stop until the person signs in
       # again.
-      if ((Invoke-Native $Gh @('auth', 'login', '--help')) -and $State.Output -match '--no-expiring') { $argList += '--no-expiring' }
+      if ($help -match '--no-expiring') { $argList += '--no-expiring' }
       $process = Start-Process -FilePath $Gh -ArgumentList $argList -RedirectStandardInput $empty -NoNewWindow -Wait -PassThru
       return ($process.ExitCode -eq 0)
     } finally {

@@ -387,19 +387,22 @@ try {
   $signIn = foreach ($name in 'Test-SignInExpires', 'Confirm-Access', 'Invoke-SignIn') {
     $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true).Extent.Text
   }
-  $logins = & ([scriptblock]::Create(@'
+  $signInTest = @'
     $State = @{ Output = '' }
     $Logins = New-Object System.Collections.ArrayList
     function Test-CanRead { $true }
     function Invoke-Native([string]$Exe, [string[]]$ArgList) {
-      $State.Output = if ($ArgList -contains '--help') { '--no-expiring[=true|false]' } elseif ($Logins.Count -eq 0) { '- Expiring token that gh refreshes automatically' } else { '- Token: x' }
+      $State.Output = if ($ArgList -contains '--help') { $Flags } elseif ($Logins.Count -eq 0) { '- Expiring token that gh refreshes automatically' } else { '- Token: x' }
       $true
     }
     function Start-Process { param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
       if ($ArgumentList) { [void]$Logins.Add($ArgumentList -join ' '); [pscustomobject]@{ ExitCode = 0 } }
     }
-'@ + "`n" + ($signIn -join "`n") + "`n" + 'Confirm-Access gh 6> $null; Confirm-Access gh 6> $null; $Logins'))
-  Check 'setup replaces a sign-in that expires, once' { @($logins).Count -eq 1 -and "$logins" -match '--no-expiring' }
+'@ + "`n" + ($signIn -join "`n") + "`n" + 'Confirm-Access gh 6> $null; Confirm-Access gh 6> $null; $Logins'
+  $logins = & ([scriptblock]::Create("`$Flags = '--clipboard --no-expiring'`n" + $signInTest))
+  Check 'setup replaces a sign-in that expires, once' { @($logins).Count -eq 1 -and "$logins" -match '--clipboard --no-expiring$' }
+  $logins = & ([scriptblock]::Create("`$Flags = ''`n" + $signInTest))
+  Check "an older gh gets no flags it doesn't know" { "$logins" -eq 'auth login --hostname github.com --git-protocol https --web' }
 
   Write-Host '== an hourly update that gets no answer from GitHub'
   $ghDir = Join-Path $Tmp 'ghbin'

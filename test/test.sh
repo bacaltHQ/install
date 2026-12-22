@@ -325,7 +325,7 @@ mkdir -p "$HOME/.bacalt/bin"
 cat >"$HOME/.bacalt/bin/gh" <<'EOF_GH'
 #!/bin/sh
 case "$*" in
-  "auth login --help") echo "      --no-expiring[=true|false]   Do not request expiring credentials" ;;
+  "auth login --help") echo "$FAKE_GH_FLAGS" ;;
   "auth login "*) echo "$*" >>"$HOME/login.log" ;;
   "auth status "*) [ -f "$HOME/login.log" ] || echo "  - Expiring token that gh refreshes automatically" ;;
   *--silent*|--version) ;;
@@ -336,8 +336,11 @@ EOF_GH
 printf '#!/bin/sh\n' >"$HOME/.bacalt/bin/open"
 cp "$HOME/.bacalt/bin/open" "$HOME/.bacalt/bin/xdg-open"
 chmod +x "$HOME/.bacalt/bin/"*
-for _ in 1 2; do env -u BACALT_ARCHIVE_DIR bash "$ROOT/install.sh" >"$TMP/expiring.log" 2>&1 || true; done
-check "setup replaces a sign-in that expires, once" equals "$(grep -c -- '--no-expiring' "$HOME/login.log")" 1
+for _ in 1 2; do env -u BACALT_ARCHIVE_DIR FAKE_GH_FLAGS="--clipboard --no-expiring" bash "$ROOT/install.sh" >"$TMP/expiring.log" 2>&1 || true; done
+check "setup replaces a sign-in that expires, once" equals "$(grep -c -- '--clipboard.* --no-expiring' "$HOME/login.log")" 1
+rm "$HOME/login.log"
+env -u BACALT_ARCHIVE_DIR FAKE_GH_FLAGS="" bash "$ROOT/install.sh" >"$TMP/oldgh.log" 2>&1 || true
+check "an older gh gets no flags it doesn't know" equals "$(cat "$HOME/login.log")" "auth login --hostname github.com --git-protocol https --web"
 
 if [ "${1:-}" = "real" ]; then
   : "${GH_TOKEN:?test/test.sh real needs GH_TOKEN}"
