@@ -323,6 +323,27 @@ check "an offline update says GitHub is out of reach" grep -q "Couldn't reach Gi
 env -u BACALT_ARCHIVE_DIR FAKE_GH_ERROR="gh: Bad credentials (HTTP 401)" bash "$HOME/.bacalt/install.sh" update >"$TMP/refused.log" 2>&1 || true
 check "an update with a refused sign-in says to sign in again" grep -q "Signed out of GitHub" "$TMP/refused.log"
 
+echo "== a GitHub sign-in that expires"
+export HOME="$TMP/expiringhome"
+mkdir -p "$HOME/.bacalt/bin"
+# The repo opens, the sign-in is the 8-hour kind, and nothing downloads.
+cat >"$HOME/.bacalt/bin/gh" <<'EOF_GH'
+#!/bin/sh
+case "$*" in
+  "auth login --help") echo "      --no-expiring[=true|false]   Do not request expiring credentials" ;;
+  "auth login "*) echo "$*" >>"$HOME/login.log" ;;
+  "auth status "*) [ -f "$HOME/login.log" ] || echo "  - Expiring token that gh refreshes automatically" ;;
+  *--silent*|--version) ;;
+  *) exit 1 ;;
+esac
+EOF_GH
+# Keeps the test from opening a browser.
+printf '#!/bin/sh\n' >"$HOME/.bacalt/bin/open"
+cp "$HOME/.bacalt/bin/open" "$HOME/.bacalt/bin/xdg-open"
+chmod +x "$HOME/.bacalt/bin/"*
+for _ in 1 2; do env -u BACALT_ARCHIVE_DIR bash "$ROOT/install.sh" >"$TMP/expiring.log" 2>&1 || true; done
+check "setup replaces a sign-in that expires, once" equals "$(grep -c -- '--no-expiring' "$HOME/login.log")" 1
+
 if [ "${1:-}" = "real" ]; then
   : "${GH_TOKEN:?test/test.sh real needs GH_TOKEN}"
 
