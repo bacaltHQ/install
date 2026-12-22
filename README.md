@@ -12,7 +12,7 @@ The BacAlt network is a private Tailscale network with its own login server, `ht
 2. Paste this line and press Return:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
+   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
    ```
 
 3. If Tailscale isn't installed, your browser opens its download page. Install either version. Terminal waits until it's installed.
@@ -51,7 +51,7 @@ This removes the login server setting. Your BacAlt account stays in the Tailscal
 On a Mac:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
+curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
 ```
 
 On Windows, in PowerShell, or double-click `Reset-Tailscale-Server.reg` from the zip:
@@ -88,7 +88,7 @@ You don't need git or anything else installed first. On a Mac or Linux computer 
 2. Paste this line and press Return:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
+   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
    ```
 
 3. Your browser opens a GitHub page that asks for a code. The code is already copied, so paste it with Command and V. Click Continue, then Authorize GitHub CLI. If GitHub asks you to sign in first, sign in.
@@ -197,7 +197,7 @@ It prints your public key, and makes one first if you don't have one yet. When `
 On a Mac or Linux, paste this into a terminal, then type your computer password when asked:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
+curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
 ```
 
 On Windows, press the Windows key, type PowerShell, click Run as administrator, and paste this:
