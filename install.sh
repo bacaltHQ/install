@@ -159,14 +159,26 @@ has_clipboard() {
 }
 
 sign_in() {
-  local paste="Command and V" flags=()
+  local paste="Command and V" flags=() copies="" help
   [ "$OS" = "mac" ] || paste="Ctrl and V"
   say ""
   say "Sign in to GitHub:"
   say "  1. Open https://github.com/login/device in your browser. It opens by itself on most computers."
-  if has_clipboard; then
+  # An older gh already on the computer may lack either flag, and stops at one
+  # it doesn't know. A newer one copies the code unless told not to.
+  help="$(gh auth login --help 2>/dev/null || true)"
+  case "$help" in
+    *--clipboard*)
+      if has_clipboard; then
+        copies=1
+        flags+=(--clipboard)
+      else
+        flags+=(--clipboard=false)
+      fi
+      ;;
+  esac
+  if [ -n "$copies" ]; then
     say "  2. The code shown below is already copied. Paste it there with $paste."
-    flags+=(--clipboard)
   else
     say "  2. Type the code shown below there."
   fi
@@ -180,7 +192,7 @@ sign_in() {
   fi
   # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it. When
   # a renewal fails, the hourly updates stop until the person signs in again.
-  case "$(gh auth login --help 2>/dev/null || true)" in
+  case "$help" in
     *--no-expiring*) flags+=(--no-expiring) ;;
   esac
   # No terminal input, so gh prints the code and waits instead of asking questions.
@@ -512,7 +524,11 @@ EOF
   fi
   if has_systemd_user; then
     systemctl --user daemon-reload
-    systemctl --user enable --now "$UNIT.timer" >/dev/null 2>&1
+    systemctl --user enable --now "$UNIT.timer" >/dev/null 2>&1 || return 1
+    # Without linger, systemd stops the timer when the person's last session
+    # ends, such as SSH on a server. If it's refused, updates run only while
+    # they're signed in.
+    loginctl --no-ask-password enable-linger >/dev/null 2>&1 || true
     remove_cron_lines
     return 0
   fi
