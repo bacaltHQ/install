@@ -85,7 +85,10 @@
     '64-bit' = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
     'arm64' = '84ae1d8b39131a6ad363004a3681cc9fa7490ce8eb82bc4f956fa047a2701caf'
   }
-  $TaskName = 'BacAlt tooling update'
+  # Task names are shared by everyone on the PC, so each person's task has their
+  # name in it. Setup replaces the task from before that, $SharedTaskName.
+  $SharedTaskName = 'BacAlt tooling update'
+  $TaskName = "$SharedTaskName ($([Environment]::UserName))"
   $OldTaskName = 'BacAlt skills update'
   $LogFile = Join-Path $Base 'update.log'
   $Targets = @(
@@ -1174,6 +1177,21 @@
     }
   }
 
+  # Removes this person's task from before task names had the person in them.
+  # Another person's task with that name runs another file, and stays. Returns
+  # $false when Windows doesn't allow it, as for a task that a setup run as
+  # administrator made.
+  function Remove-SharedTask {
+    $task = Get-ScheduledTask -TaskName $SharedTaskName -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $task -or "$($task.Actions.Arguments)" -notlike "*`"$Self`"*") { return $true }
+    try {
+      Unregister-ScheduledTask -TaskName $SharedTaskName -Confirm:$false -ErrorAction Stop
+      return $true
+    } catch {
+      return $false
+    }
+  }
+
   function Register-UpdateTask {
     if ($env:BACALT_NO_SCHEDULE) { return }
     $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update background"
@@ -1210,6 +1228,8 @@
       if ($task -and $task.State -ne 'Disabled' -and @($task.Triggers).Count -gt 0 -and $actions.Count -eq 1 -and $actions[0].Execute -eq $action.Execute -and $actions[0].Arguments -eq $action.Arguments) { return }
       throw
     }
+    # Two tasks would run the same update at the same time.
+    if (-not (Remove-SharedTask)) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
   }
 
   function Invoke-Setup {
@@ -1385,6 +1405,7 @@
   function Invoke-Uninstall {
     if (-not $env:BACALT_NO_SCHEDULE) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Remove-SharedTask | Out-Null
       Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
     if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
