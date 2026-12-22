@@ -178,14 +178,36 @@ sign_in() {
   elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
     xdg-open "https://github.com/login/device" >/dev/null 2>&1 || true
   fi
+  # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it. When
+  # a renewal fails, the hourly updates stop until the person signs in again.
+  case "$(gh auth login --help 2>/dev/null || true)" in
+    *--no-expiring*) flags+=(--no-expiring) ;;
+  esac
   # No terminal input, so gh prints the code and waits instead of asking questions.
   gh auth login --hostname github.com --git-protocol https --web ${flags[@]+"${flags[@]}"} </dev/null
 }
 
 # Makes sure this machine's GitHub sign-in can read the tooling repo.
+# Whether the GitHub sign-in is the kind gh has to renew every 8 hours.
+sign_in_expires() {
+  case "$(gh auth status --active --hostname github.com 2>&1 || true)" in
+    *"Expiring token"*) return 0 ;;
+  esac
+  return 1
+}
+
 ensure_access() {
   if can_read; then
-    return 0
+    sign_in_expires || return 0
+    say ""
+    say "This computer's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
+    if ! sign_in; then
+      say "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry."
+      return 0
+    fi
+    if can_read; then
+      return 0
+    fi
   fi
   if ! gh auth status --hostname github.com >/dev/null 2>&1; then
     sign_in || die "the GitHub sign-in didn't finish. Run the command again to retry."

@@ -184,6 +184,10 @@
     $empty = [System.IO.Path]::GetTempFileName()
     try {
       $argList = @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--clipboard')
+      # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it.
+      # When a renewal fails, the hourly updates stop until the person signs in
+      # again.
+      if ((Invoke-Native $Gh @('auth', 'login', '--help')) -and $State.Output -match '--no-expiring') { $argList += '--no-expiring' }
       $process = Start-Process -FilePath $Gh -ArgumentList $argList -RedirectStandardInput $empty -NoNewWindow -Wait -PassThru
       return ($process.ExitCode -eq 0)
     } finally {
@@ -191,9 +195,24 @@
     }
   }
 
+  # Whether the GitHub sign-in is the kind gh has to renew every 8 hours.
+  function Test-SignInExpires([string]$Gh) {
+    $null = Invoke-Native $Gh @('auth', 'status', '--active', '--hostname', 'github.com')
+    return ($State.Output -match 'Expiring token')
+  }
+
   # Makes sure this PC's GitHub sign-in can read the tooling repo.
   function Confirm-Access([string]$Gh) {
-    if (Test-CanRead $Gh) { return }
+    if (Test-CanRead $Gh) {
+      if (-not (Test-SignInExpires $Gh)) { return }
+      Write-Host ''
+      Write-Host "This PC's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
+      if (-not (Invoke-SignIn $Gh)) {
+        Write-Host "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry." -ForegroundColor Yellow
+        return
+      }
+      if (Test-CanRead $Gh) { return }
+    }
     if (-not (Invoke-Native $Gh @('auth', 'status', '--hostname', 'github.com'))) {
       if (-not (Invoke-SignIn $Gh)) {
         throw "the GitHub sign-in didn't finish. Run the command again to retry."
