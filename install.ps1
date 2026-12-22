@@ -691,13 +691,17 @@
   function Set-GitPath([switch]$Remove) {
     $cmd = Join-Path $Runtime 'git\cmd'
     $parts = @("$([Environment]::GetEnvironmentVariable('Path', 'User'))" -split ';' | Where-Object { $_ })
-    $has = $parts -contains $cmd
-    if ($Remove) {
-      if ($has) { [Environment]::SetEnvironmentVariable('Path', (@($parts | Where-Object { $_ -ne $cmd }) -join ';'), 'User') }
-      return
-    }
-    if (-not $has) { [Environment]::SetEnvironmentVariable('Path', (($parts + $cmd) -join ';'), 'User') }
+    $next = @($parts | Where-Object { $_ -ne $cmd })
+    if (-not $Remove) { $next += $cmd }
+    if (($next -join ';') -ne ($parts -join ';')) { [Environment]::SetEnvironmentVariable('Path', ($next -join ';'), 'User') }
+    if ($Remove) { return }
     if (($env:Path -split ';') -notcontains $cmd) { $env:Path = "$env:Path;$cmd" }
+  }
+
+  # Whether this git.exe is the pinned version. A damaged one can throw.
+  function Test-GitVersion([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    try { return ((& $Path --version 2>$null) -eq "git version $($GitTag.TrimStart('v'))") } catch { return $false }
   }
 
   # Downloads Git into .bacalt\runtime\git when the PC has none. T3 Code's
@@ -711,8 +715,7 @@
     $git = Join-Path $dir 'cmd\git.exe'
     $found = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found -and $found.Source -ne $git -and -not $ignoreSystem) { return }
-    $want = 'git version ' + $GitTag.TrimStart('v')
-    if ((Test-Path -LiteralPath $git) -and ((& $git --version 2>$null) -eq $want)) {
+    if (Test-GitVersion $git) {
       Set-GitPath
       return
     }
@@ -726,10 +729,12 @@
       if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $GitSha256[$arch]) { throw 'the download failed its checksum check' }
       $new = Join-Path $tmp 'new'
       Expand-Archive -LiteralPath $zip -DestinationPath $new -Force
-      if ((& (Join-Path $new 'cmd\git.exe') --version 2>$null) -ne $want) { throw "it doesn't start" }
+      if (-not (Test-GitVersion (Join-Path $new 'cmd\git.exe'))) { throw "it doesn't start" }
       New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
-      if (Test-Path -LiteralPath $dir) { Move-Item -LiteralPath $dir -Destination (Join-Path $tmp 'old') }
-      Move-Item -LiteralPath $new -Destination $dir
+      # Move-Item would move a folder that's in use file by file, and leave
+      # part of the old Git behind. This moves all of it or throws.
+      if (Test-Path -LiteralPath $dir) { [IO.Directory]::Move($dir, (Join-Path $tmp 'old')) }
+      [IO.Directory]::Move($new, $dir)
       Set-GitPath
     } catch {
       Write-Host "WARNING: couldn't install Git ($($_.Exception.Message)), so T3 Code's source control may not work. Everything else does. To try again, run the install command again." -ForegroundColor Yellow
