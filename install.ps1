@@ -572,10 +572,7 @@
       $top = Get-ChildItem -LiteralPath $new -Directory | Select-Object -First 1
       if (-not $top) { throw 'the download is empty' }
       Set-Content -LiteralPath (Join-Path $top.FullName '.bacalt-sha') -Value $Sha
-      if (Test-Path -LiteralPath $Snapshot) {
-        Move-Item -LiteralPath $Snapshot -Destination (Join-Path $tmp 'old')
-      }
-      Move-Item -LiteralPath $top.FullName -Destination $Snapshot
+      Switch-Folder $top.FullName $Snapshot (Join-Path $tmp 'old')
       return $true
     } catch {
       $State.Output = $_.Exception.Message
