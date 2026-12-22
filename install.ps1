@@ -110,7 +110,7 @@
   # Shared state. A hashtable, so functions can write to it without scope tricks.
   $State = @{
     Output = ''; Background = ($Mode -eq 'update' -and $InBackground)
-    TeamKey = ''; FsUrl = $Proxy; FsName = ''; FsAgyModel = ''; FsAgyModels = ''
+    MissingAgents = @(); TeamKey = ''; FsUrl = $Proxy; FsName = ''; FsAgyModel = ''; FsAgyModels = ''
     NetworkAccount = ''; GitHubLogin = ''; GitHubTodo = 'sign in with your own GitHub account when setup asks.'
     Unfinished = $false; FsRan = $false
   }
@@ -197,26 +197,68 @@
     return (Read-Answer 'Your answer')
   }
 
-  # Like Read-Answer, without showing what's typed. It also takes the rest of a
-  # pasted message, so its other lines don't answer the next question.
+  # Like Read-Answer, but shows a * for each character. It also takes the rest of
+  # a pasted message, so its other lines don't answer the next question.
+  #
+  # Read-Host -AsSecureString in Windows PowerShell 5.1 takes Ctrl and V as a
+  # character instead of pasting, so this reads the keys itself.
   function Read-Hidden([string]$Question) {
     if (-not (Test-CanAsk)) { return $null }
     if ($env:BACALT_TEST_ANSWERS) {
       Write-Host $Question
       return [string](Get-TestAnswer)
     }
-    $secure = Read-Host -AsSecureString $Question
-    $text = (New-Object System.Net.NetworkCredential('', $secure)).Password
+    Write-Host "${Question}: " -NoNewline
+    $text = ''
     try {
+      while ($true) {
+        $key = [Console]::ReadKey($true)
+        if ($key.Key -eq 'Enter') { break }
+        $before = $text.Length
+        $text = Add-Key $text $key
+        if ($text.Length -gt $before) {
+          Write-Host ('*' * ($text.Length - $before)) -NoNewline
+        } elseif ($text.Length -lt $before) {
+          Write-Host ("`b `b" * ($before - $text.Length)) -NoNewline
+        }
+      }
+      Write-Host ''
       Start-Sleep -Milliseconds 300
       while ([Console]::KeyAvailable) {
         $text += [Console]::ReadKey($true).KeyChar
         if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 100 }
       }
-    } catch {
-      # Some hosts can't look ahead. The first line is enough there.
+    } catch [InvalidOperationException] {
+      # PowerShell ISE has no console to read keys from.
+      $secure = Read-Host -AsSecureString 'Paste it here'
+      $text = (New-Object System.Net.NetworkCredential('', $secure)).Password
     }
     return $text
+  }
+
+  # Returns $Text after one key press. Ctrl and V, or Shift and Insert, adds the
+  # team key on the clipboard. A right-click paste arrives as ordinary keys.
+  function Add-Key([string]$Text, [ConsoleKeyInfo]$Key) {
+    $ctrlV = [int]$Key.KeyChar -eq 22 -or ($Key.Key -eq 'V' -and $Key.Modifiers -eq 'Control')
+    if ($ctrlV -or ($Key.Key -eq 'Insert' -and $Key.Modifiers -eq 'Shift')) { return $Text + (Get-CleanKey (Get-ClipboardText)) }
+    if ($Key.Key -eq 'Backspace') { return $Text.Substring(0, [Math]::Max(0, $Text.Length - 1)) }
+    if ([char]::IsControl($Key.KeyChar)) { return $Text }
+    return $Text + $Key.KeyChar
+  }
+
+  function Get-ClipboardText {
+    try { return [string](Get-Clipboard -Raw -ErrorAction Stop) } catch { return '' }
+  }
+
+  # Runs a program on this console and returns its exit code. Start-Process -Wait
+  # would also wait for everything the program started, such as the Tailscale app
+  # or a browser, and those stay open.
+  function Invoke-OnConsole([string]$File, [string]$Arguments, [hashtable]$Options = @{}) {
+    $process = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -PassThru @Options
+    # Windows PowerShell forgets the exit code unless the handle was read.
+    $null = $process.Handle
+    $process.WaitForExit()
+    return $process.ExitCode
   }
 
   # Offers another try after a problem. Returns $false to go on without this step.
@@ -285,10 +327,10 @@
       $env:BACALT_FROM_INSTALLER = '1'
       $env:BACALT_ADMIN_CONTACT = $Admin
       while ($true) {
-        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" setup" -NoNewWindow -Wait -PassThru
+        $code = Invoke-OnConsole 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -File `"$script`" setup"
         # 3 means the person already chose to do this later.
-        if ($process.ExitCode -eq 3) { return $false }
-        if ($process.ExitCode -eq 0) {
+        if ($code -eq 3) { return $false }
+        if ($code -eq 0) {
           if (Wait-ForProxy) {
             if (Invoke-Native 'powershell.exe' $connected) { $State.NetworkAccount = ([string]@($State.Output -split "`n")[-1]).Trim() }
             return $true
@@ -393,8 +435,7 @@
       # When a renewal fails, the hourly updates stop until the person signs in
       # again.
       if ($help -match '--no-expiring') { $argList += '--no-expiring' }
-      $process = Start-Process -FilePath $Gh -ArgumentList $argList -RedirectStandardInput $empty -NoNewWindow -Wait -PassThru
-      return ($process.ExitCode -eq 0)
+      return ((Invoke-OnConsole $Gh ($argList -join ' ') @{ RedirectStandardInput = $empty }) -eq 0)
     } finally {
       Remove-Item -LiteralPath $empty -ErrorAction SilentlyContinue
     }
@@ -884,10 +925,9 @@
         & $node $main $Command 2>&1 | ForEach-Object { Add-Content -LiteralPath $LogFile -Value "$_" }
         return ($LASTEXITCODE -eq 0)
       }
-      # Start-Process keeps main.mjs on this console, so its output shows as it
-      # runs and none of it becomes this function's return value.
-      $process = Start-Process -FilePath $node -ArgumentList "`"$main`" $Command" -NoNewWindow -Wait -PassThru
-      return ($process.ExitCode -eq 0)
+      # This keeps main.mjs on the console, so its output shows as it runs and
+      # none of it becomes this function's return value.
+      return ((Invoke-OnConsole $node "`"$main`" $Command") -eq 0)
     } finally {
       $ErrorActionPreference = $previous
       $env:BACALT_NODE = $savedNode
@@ -937,8 +977,8 @@
   }
 
   # Checks the team key with the proxy, and asks for one while a person is there
-  # to answer. It shows whose key it is and asks whether to update it, and Enter
-  # keeps it. Leaves a working key in $State.TeamKey, or returns $false without
+  # to answer. It shows whose key it is, and the person can keep it or type new to
+  # use another one. Leaves a working key in $State.TeamKey, or returns $false without
   # one.
   function Confirm-TeamKey {
     $working = ''
@@ -947,25 +987,37 @@
       if (-not $State.TeamKey) {
         Write-Host "Your team key connects Claude Code, Codex and Antigravity to BacAlt's shared subscriptions."
         Write-Host "It starts with sk-team-. No key yet? Ask ${Admin}: `"Please create a team key for me.`""
-        $answer = Read-Hidden 'Paste your team key and press Enter. It stays hidden. To do this later, press Enter alone'
-        if ($null -eq $answer) { Write-Host "There's no team key on this PC yet." }
+        Write-Host 'To paste it, press Ctrl and V, or right-click in this window. It shows as ****.'
+        Write-Host 'To skip this step for now, press Enter without pasting anything.'
+        $answer = Read-Hidden 'Team key'
+        if ($null -eq $answer) {
+          Write-Host "There's no team key on this PC yet."
+          return $false
+        }
         $State.TeamKey = Get-CleanKey $answer
-        if (-not $State.TeamKey) { return $false }
+        if ($State.TeamKey -in '', 'later', 'skip') {
+          $State.TeamKey = ''
+          Write-Host 'Skipped. Setup goes on without a team key. To add it later, run the same command again.'
+          return $false
+        }
       }
 
       $status = if ($State.TeamKey -match '^[A-Za-z0-9._-]+$') { Get-FsSettings } else { 3 }
       if ($status -eq 0) {
         $working = $State.TeamKey
         $name = if ($State.FsName) { $State.FsName } else { 'someone at BacAlt' }
-        Write-Host "This team key works. It belongs to $name and $(Get-KeyEnd)."
-        $answer = Read-Answer 'Update the team key? Type y to update it, or press Enter to keep it [y/N]'
-        if (-not $answer -or $answer -in 'n', 'no') { return $true }
-        if ($answer -notin 'y', 'yes') {
-          Write-Host 'Type y or n. If you want to paste a new key, type y first.'
+        Write-Host "Your team key works. It belongs to $name and $(Get-KeyEnd)."
+        $answer = Read-Answer 'Press Enter to keep this key, or type new to use another one'
+        if ($null -eq $answer) { return $true }
+        if ($answer -in '', 'n', 'no') { Write-Host 'Kept this team key.'; return $true }
+        if ($answer -notin 'new', 'y', 'yes') {
+          Write-Host "To keep this key, press Enter. To paste another one, type new first."
           continue
         }
-        $answer = Get-CleanKey (Read-Hidden 'Paste the new team key and press Enter. It stays hidden. To keep the current key, press Enter alone')
-        if (-not $answer) { return $true }
+        Write-Host 'To paste the new key, press Ctrl and V, or right-click in this window. It shows as ****.'
+        Write-Host "To keep the key that $(Get-KeyEnd), press Enter without pasting anything."
+        $answer = Get-CleanKey (Read-Hidden 'New team key')
+        if ($answer -in '', 'later', 'skip') { Write-Host 'Kept your current team key.'; return $true }
         $State.TeamKey = $answer
         continue
       }
@@ -1073,8 +1125,7 @@
         & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command $command 2>&1 | ForEach-Object { Write-Note "$_" }
         return ($LASTEXITCODE -eq 0)
       }
-      $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -Command `"$command`"" -NoNewWindow -Wait -PassThru
-      return ($process.ExitCode -eq 0)
+      return ((Invoke-OnConsole 'powershell.exe' "-NoProfile -ExecutionPolicy Bypass -Command `"$command`"") -eq 0)
     } finally {
       $ErrorActionPreference = $previous
       foreach ($name in $vars.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }
@@ -1105,6 +1156,20 @@
     $env:Path = (@($all -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';')
   }
 
+  # The agents that aren't installed. Fair Share's setup skips one whose
+  # installer fails, and still succeeds.
+  function Get-MissingAgent {
+    $places = [ordered]@{
+      'Claude Code' = @('claude', "$env:USERPROFILE\.local\bin\claude.exe")
+      'Codex' = @('codex', "$env:LOCALAPPDATA\Programs\OpenAI\Codex\bin\codex.exe")
+      'the Antigravity CLI' = @('agy', "$env:LOCALAPPDATA\agy\bin\agy.exe")
+    }
+    foreach ($name in $places.Keys) {
+      $command, $file = $places[$name]
+      if (-not (Get-Command $command -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath $file)) { $name }
+    }
+  }
+
   # Connects the agents to the team proxy with the key from Confirm-TeamKey. When
   # it can't, it says why and returns $false, and setup goes on: the skills and
   # tools don't need it.
@@ -1118,6 +1183,7 @@
     $t3 = Get-T3State
     $ok = Invoke-FairShare $scripts
     Update-ProcessPath
+    $State.MissingAgents = @(Get-MissingAgent)
     if (-not $ok) {
       Write-Host "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask $Admin." -ForegroundColor Yellow
       return $false
@@ -1336,6 +1402,9 @@
     }
     if (-not $proxyOk) {
       Write-Host "WARNING: Claude Code, Codex and Antigravity aren't connected to the BacAlt team proxy. The reason is above." -ForegroundColor Yellow
+    }
+    if ($State.MissingAgents.Count -gt 0) {
+      Write-Host "WARNING: these didn't install: $($State.MissingAgents -join ', '). The reason is above. Run the command again, or send the text above to $Admin." -ForegroundColor Yellow
     }
     if ($scheduled) {
       Write-Host 'This PC checks for new and changed skills and tools every hour.'

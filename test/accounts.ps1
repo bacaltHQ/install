@@ -140,6 +140,11 @@ switch ($args[0]) {
     if ($lines[0] -eq 'fail') { exit 1 }
     'To authenticate, visit:'
     'https://hs.bacalt.ai/register/abc'
+    # The Tailscale app and the browser stay open after setup starts them.
+    if (Test-Path -LiteralPath (Join-Path $dir 'opens-app')) {
+      $app = Start-Process -FilePath 'ping.exe' -ArgumentList '-n 170 127.0.0.1' -WindowStyle Hidden -PassThru
+      Add-Content -LiteralPath (Join-Path $dir 'app') -Value $app.Id
+    }
     Set-Content -LiteralPath (Join-Path $dir 'login') -Value $lines[0]
     Set-Content -LiteralPath (Join-Path (Split-Path $env:BACALT_HOME) "proxy\$(Split-Path -Leaf $env:BACALT_HOME)") -Value 'joined'
   }
@@ -203,7 +208,12 @@ switch ($Scenario) {
     Set-File (Join-Path $Gh 'login') ''
     Set-File (Join-Path $Ts 'next') @('fail', 'me@gmail.com', 'me@bacalt.bio')
     Set-File (Join-Path $Gh 'next') @('fail', 'me')
+    Set-File (Join-Path $Ts 'opens-app') 'yes'
     Invoke-Setup @('', '', '', 'sk-team-wrong-0000', 'irm | iex', 'Hi! Your key: sk-team-other-0002. Bye', 'y', 'sk-team-good', '')
+    $apps = @(Get-Content -LiteralPath (Join-Path $Ts 'app'))
+    $open = @(Get-Process -Id $apps -ErrorAction SilentlyContinue)
+    Check "setup goes on while the apps it opened stay open" { $apps.Count -gt 0 -and $open.Count -eq $apps.Count }
+    $open | Stop-Process -Force
     Check 'setup finishes after every mistake' { $script:Status -eq 0 }
     Check 'it asked every question' { $script:Left -eq 0 }
     Check 'a personal Google account is refused' { Said "you signed in as me@gmail.com, which isn't a bacalt.bio account" }
@@ -219,11 +229,13 @@ switch ($Scenario) {
   'KeepEverything' {
     $env:FAIRSHARE_KEY = 'sk-team-good'
     Invoke-Setup @('', '', '')
+    Check 'it says the key was kept' { Said 'Kept this team key.' }
+    Check 'it names an agent that is missing' { Said "these didn't install: " }
     Check 'Enter keeps every account' { $script:Status -eq 0 -and $script:Left -eq 0 }
     Check 'it asks about the saved key' { Said 'It belongs to test and ends in good' }
     Check 'the key stays' { Test-File $KeyFile 'sk-team-good' }
     Invoke-Setup @('', '', 'maybe', 'No')
-    Check 'an unclear answer gets asked again, and no keeps the key' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Said 'Type y or n.') }
+    Check 'an unclear answer gets asked again, and no keeps the key' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Said 'To paste another one, type new first.') }
     Invoke-Setup @('', '', 'YES', '')
     Check 'Enter alone after yes keeps the key' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Test-File $KeyFile 'sk-team-good') }
   }
@@ -232,7 +244,7 @@ switch ($Scenario) {
     Set-File (Join-Path $Gh 'other') 'yes'
     Set-File (Join-Path $Gh 'next') 'other'
     Set-File (Join-Path $Ts 'next') 'other@bacalt.bio'
-    Invoke-Setup @('new', 'NEW', '', 'y', 'sk-team-nope-1111', 'yes', 'sk-team-other-0002', '')
+    Invoke-Setup @('new', 'NEW', '', 'new', 'sk-team-nope-1111', 'yes', 'sk-team-other-0002', '')
     Check 'setup finishes' { $script:Status -eq 0 -and $script:Left -eq 0 }
     Check 'the network account changes' { Test-File (Join-Path $Ts 'login') 'other@bacalt.bio' }
     Check 'the GitHub account changes' { Test-File (Join-Path $Gh 'login') 'other' }
@@ -263,6 +275,7 @@ switch ($Scenario) {
     Check "setup says it isn't finished" { $script:Status -eq 1 -and $script:Left -eq 0 }
     Check 'it lists GitHub' { Said 'Step 2, GitHub: ask a BacAlt admin to invite stranger to bacaltHQ' }
     Check 'it lists the team key' { Said 'Step 3, the team key: ask a BacAlt admin' }
+    Check 'Enter alone skips the team key and says so' { Said 'Skipped. Setup goes on without a team key.' }
     Check 'it repeats the command' { Said 'irm https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1 | iex' }
     Check "it doesn't say Done" { -not (Said 'Done.') }
     Set-File (Join-Path $Gh 'stranger') 'yes'
