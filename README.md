@@ -117,7 +117,7 @@ On Windows, paste this into PowerShell:
 powershell -ExecutionPolicy Bypass -File "$HOME\.bacalt\install.ps1" uninstall
 ```
 
-This removes the skills, the tools, the hourly update and the `.bacalt` folder. It also disconnects the agents from the BacAlt team proxy and removes your team key. The agents, your GitHub sign-in and your BacAlt network account stay.
+This removes the skills, the tools, the hourly update and the `.bacalt` folder. It also disconnects the agents from the BacAlt team proxy and removes your team key. The agents, your GitHub sign-in and your BacAlt network account stay. On Linux, so does the setting that keeps your background services running after you sign out, because other programs may need it. `loginctl disable-linger` turns it off.
 
 ## Only the BacAlt network
 
