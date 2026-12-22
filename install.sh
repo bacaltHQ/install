@@ -1032,7 +1032,9 @@ setup_team_proxy() {
 
 # Runs Fair Share's setup again, installing nothing, once the proxy moves to a
 # new Fair Share version or t3_state changes. Every run backs up each file it
-# changes, and those backups hold the key, so it doesn't run every hour.
+# changes, and those backups hold the key, so it doesn't run every hour. It can
+# take the BacAlt tools out of Codex's settings, so the tools step goes after
+# every run. FS_RAN says there was one.
 refresh_team_proxy() {
   local scripts tag t3
   [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] && [ -f "$FS_SCRIPTS_FILE" ] || return 0
@@ -1045,6 +1047,7 @@ refresh_team_proxy() {
   fi
   fs_settings || return 0
   tag="${scripts%/fairshare/}"
+  FS_RAN="$scripts"
   if fs_run "$scripts" --no-install; then
     printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE"
     printf '%s\n' "$t3" >"$FS_T3_FILE"
@@ -1137,6 +1140,8 @@ cmd_setup() {
   # step may have just installed.
   if [ -n "$FS_RAN" ] && [ "$had_rtk" = 0 ] && [ -x "$BIN/rtk" ]; then
     fs_run "$FS_RAN" --no-install >/dev/null 2>&1 || true
+    # That run can take the tools out of Codex's settings again.
+    run_tools update || tools_ok=0
   fi
   # The hourly job also finishes the skills and tools by itself once GitHub
   # gives access.
@@ -1211,7 +1216,8 @@ cmd_update() {
     fi
     link_all
     # The team proxy doesn't need GitHub access.
-    refresh_team_proxy
+    refresh_team_proxy || true
+    [ -z "$FS_RAN" ] || run_tools update || true
     exit 0
   fi
   if [ "$sha" != "$(current_sha)" ]; then
@@ -1223,8 +1229,8 @@ cmd_update() {
   fi
   link_all
   remove_old_layout
+  refresh_team_proxy || true
   run_tools update || true
-  refresh_team_proxy
 }
 
 cmd_uninstall() {
