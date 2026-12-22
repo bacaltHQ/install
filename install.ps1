@@ -905,7 +905,7 @@
       Remove-Item -Recurse -Force -LiteralPath $old -ErrorAction SilentlyContinue
     }
     if ($Setup -and -not $env:BACALT_NO_SCHEDULE) {
-      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Remove-SharedTask $OldTaskName | Out-Null
     }
   }
 
@@ -1177,15 +1177,15 @@
     }
   }
 
-  # Removes this person's task from before task names had the person in them.
-  # Another person's task with that name runs another file, and stays. Returns
-  # $false when Windows doesn't allow it, as for a task that a setup run as
-  # administrator made.
-  function Remove-SharedTask {
-    $task = Get-ScheduledTask -TaskName $SharedTaskName -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $task -or "$($task.Actions.Arguments)" -notlike "*`"$Self`"*") { return $true }
+  # Removes this person's task with a name from before names had the person in
+  # them. Another person's task with that name runs another file, and stays.
+  # Returns $false when Windows doesn't allow it, as for a task that a setup run
+  # as administrator made.
+  function Remove-SharedTask([string]$Name) {
+    $task = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $task -or "$($task.Actions.Arguments)".IndexOf("`"$Self`"", [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $true }
     try {
-      Unregister-ScheduledTask -TaskName $SharedTaskName -Confirm:$false -ErrorAction Stop
+      Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction Stop
       return $true
     } catch {
       return $false
@@ -1229,7 +1229,7 @@
       throw
     }
     # Two tasks would run the same update at the same time.
-    if (-not (Remove-SharedTask)) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+    if (-not (Remove-SharedTask $SharedTaskName)) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
   }
 
   function Invoke-Setup {
@@ -1405,8 +1405,8 @@
   function Invoke-Uninstall {
     if (-not $env:BACALT_NO_SCHEDULE) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-      Remove-SharedTask | Out-Null
-      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Remove-SharedTask $SharedTaskName | Out-Null
+      Remove-SharedTask $OldTaskName | Out-Null
     }
     if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
       throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask $Admin."
