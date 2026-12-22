@@ -233,6 +233,7 @@ if PATH="/opt/homebrew/bin:/usr/local/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bi
   check "Fair Share runs once when rtk is already installed" equals "$(grep -c '^fairshare' "$TOOLS_LOG")" 1
 else
   check "Fair Share runs again without installing, once rtk is there" logged "^fairshare args=--no-install .* rtk=$BASE/bin/rtk\$"
+  check "setup runs the tools step after that" equals "$(tail -n 1 "$TOOLS_LOG" | cut -d' ' -f1)" update
 fi
 check "setup records the Fair Share version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V13"
 check "setup leaves no temporary Fair Share files" not_there "$(find "$BASE" -maxdepth 1 -name '.fairshare.*' | head -n 1)"
@@ -264,12 +265,15 @@ check "the hourly update leaves Fair Share alone while that list stays the same"
 
 echo "$FS_V14" >"$TMP/proxy/scripts"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-moved.log" 2>&1
+check "the hourly update runs the tools step after Fair Share" equals "$(tail -n 1 "$TOOLS_LOG" | cut -d' ' -f1)" update
 check "the hourly update reruns Fair Share for a new version, installing nothing" logged "^fairshare args=--no-install url=http://127.0.0.1:$PORT key=sk-team-good "
 check "the hourly update records the new version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
 check "the hourly update says so" grep -q "Updated the BacAlt team proxy setup to fairshare-v0.14.0" "$TMP/fs-moved.log"
 
 echo "${FS_V14/0.14.0/0.15.0}" >"$TMP/proxy/scripts"
-FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" update >"$TMP/fs-failed.log" 2>&1
+: >"$TOOLS_LOG"
+BACALT_ARCHIVE_DIR="$TMP/missing" FAKE_FS_FAIL=1 "${FS[@]}" bash "$SELF" update >"$TMP/fs-failed.log" 2>&1
+check "the tools step follows a failed rerun, with GitHub out of reach" equals "$(cut -d' ' -f1 "$TOOLS_LOG" | tr '\n' ' ')" "fairshare update "
 check "a failed hourly rerun keeps the old version for another try" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
 check "a failed hourly rerun says it will retry" grep -q "Couldn't update the BacAlt team proxy setup" "$TMP/fs-failed.log"
 

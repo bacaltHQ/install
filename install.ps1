@@ -100,7 +100,7 @@
     Output = ''; Background = ($Mode -eq 'update' -and $InBackground)
     TeamKey = ''; FsUrl = $Proxy; FsName = ''; FsAgyModel = ''; FsAgyModels = ''
     NetworkAccount = ''; GitHubLogin = ''; GitHubTodo = 'sign in with your own GitHub account when setup asks.'
-    Unfinished = $false
+    Unfinished = $false; FsRan = $false
   }
 
   $ProgressPreference = 'SilentlyContinue'
@@ -1054,7 +1054,9 @@
 
   # Runs Fair Share's setup again, installing nothing, once the proxy moves to
   # a new Fair Share version or Get-T3State changes. Every run backs up each
-  # file it changes, so it doesn't run every hour.
+  # file it changes, so it doesn't run every hour. It can take the BacAlt tools
+  # out of Codex's settings, so the tools step goes after every run.
+  # $State.FsRan says there was one.
   function Update-TeamProxy {
     if ($env:BACALT_SKIP_FAIRSHARE -or -not (Test-Path -LiteralPath $FsScriptsFile)) { return }
     Get-TeamKey
@@ -1070,6 +1072,7 @@
     if ($scripts -eq $savedScripts -and $t3 -ceq $savedT3) { return }
     if ((Get-FsSettings) -ne 0) { return }
     $tag = ($scripts.TrimEnd('/') -split '/')[-2]
+    $State.FsRan = $true
     if (Invoke-FairShare $scripts '-NoInstall') {
       Set-Content -LiteralPath $FsScriptsFile -Value $scripts
       Set-Content -LiteralPath $FsT3File -Value $t3
@@ -1244,6 +1247,11 @@
     Write-Host 'Close T3 Code, open it again, then start a new thread to use them.'
   }
 
+  # An error here mustn't keep the tools from updating.
+  function Update-TeamProxySafely {
+    try { Update-TeamProxy } catch { Write-Note "Couldn't update the BacAlt team proxy setup: $($_.Exception.Message)" }
+  }
+
   function Invoke-Update {
     if ((Test-Path -LiteralPath $LogFile) -and (Get-Item -LiteralPath $LogFile).Length -gt 512KB) {
       Set-Content -LiteralPath $LogFile -Value (Get-Content -LiteralPath $LogFile -Tail 200)
@@ -1276,7 +1284,8 @@
       }
       Sync-Link
       # The team proxy doesn't need GitHub access.
-      Update-TeamProxy
+      Update-TeamProxySafely
+      if ($State.FsRan) { Invoke-Tools 'update' | Out-Null }
       return
     }
     if ($sha -ne (Get-CurrentSha)) {
@@ -1288,8 +1297,8 @@
     }
     Sync-Link
     Remove-OldLayout
+    Update-TeamProxySafely
     Invoke-Tools 'update' | Out-Null
-    Update-TeamProxy
   }
 
   function Invoke-Uninstall {

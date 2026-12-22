@@ -338,14 +338,19 @@ try {
     # A PC set up before fairshare-t3 existed.
     Remove-Item -LiteralPath (Join-Path $Base 'fairshare-t3')
     $null = Invoke-Saved 'update'
+    Check 'the hourly update runs the tools step after Fair Share' { (Get-Content -LiteralPath (Get-ToolsLog) | Select-Object -Last 1).StartsWith('update ') }
     Check 'the hourly update reruns Fair Share for a new version, installing nothing' { Test-ToolsLogged "fairshare args=-NoInstall url=http://127.0.0.1:$port key=sk-team-good" }
     Check 'the hourly update records the new version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
     Check 'the hourly update says so' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern 'Updated the BacAlt team proxy setup to fairshare-v0.14.0' -SimpleMatch -Quiet }
 
     Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14.Replace('0.14.0', '0.15.0')
+    Remove-Item -LiteralPath (Get-ToolsLog)
     $env:FAKE_FS_FAIL = '1'
+    $env:BACALT_ARCHIVE_DIR = Join-Path $Tmp 'missing'
     $null = Invoke-Saved 'update'
+    $env:BACALT_ARCHIVE_DIR = $Archives
     Remove-Item Env:FAKE_FS_FAIL
+    Check 'the tools step follows a failed rerun, with GitHub out of reach' { (@(Get-Content -LiteralPath (Get-ToolsLog) | ForEach-Object { ($_ -split ' ')[0] }) -join ' ') -eq 'fairshare update' }
     Check 'a failed hourly rerun keeps the old version for another try' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
     Check 'a failed hourly rerun says it will retry' { Select-String -LiteralPath (Join-Path $Base 'update.log') -Pattern "Couldn't update the BacAlt team proxy setup" -SimpleMatch -Quiet }
 
