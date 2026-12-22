@@ -85,7 +85,10 @@
     '64-bit' = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
     'arm64' = '84ae1d8b39131a6ad363004a3681cc9fa7490ce8eb82bc4f956fa047a2701caf'
   }
-  $TaskName = 'BacAlt tooling update'
+  # Task names are shared by everyone on the PC, so each person's task has their
+  # name in it. Setup replaces the task from before that, $SharedTaskName.
+  $SharedTaskName = 'BacAlt tooling update'
+  $TaskName = "$SharedTaskName ($([Environment]::UserName))"
   $OldTaskName = 'BacAlt skills update'
   $LogFile = Join-Path $Base 'update.log'
   $Targets = @(
@@ -894,15 +897,12 @@
 
   # The first version of this installer kept its snapshot in .bacalt\skills and
   # ran a task called "BacAlt skills update". Sync-Link re-points the links;
-  # this removes the rest. The old task goes only during setup, because the
-  # hourly update may be running as that task, and it runs this same script.
-  function Remove-OldLayout([switch]$Setup) {
+  # this removes the rest. Register-UpdateTask removes the old task, only during
+  # setup, because the hourly update may be running as that task.
+  function Remove-OldLayout {
     $old = Join-Path $Base 'skills'
     if ((Test-Path -LiteralPath $ShaFile) -and (Test-Path -LiteralPath (Join-Path $old '.bacalt-sha'))) {
       Remove-Item -Recurse -Force -LiteralPath $old -ErrorAction SilentlyContinue
-    }
-    if ($Setup -and -not $env:BACALT_NO_SCHEDULE) {
-      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
   }
 
@@ -1174,6 +1174,21 @@
     }
   }
 
+  # Removes this person's task with a name from before names had the person in
+  # them. Another person's task with that name runs another file, and stays.
+  # Returns $false when Windows doesn't allow it, as for a task that a setup run
+  # as administrator made.
+  function Remove-SharedTask([string]$Name) {
+    $task = Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $task -or "$($task.Actions.Arguments)".IndexOf("`"$Self`"", [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $true }
+    try {
+      Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction Stop
+      return $true
+    } catch {
+      return $false
+    }
+  }
+
   function Register-UpdateTask {
     if ($env:BACALT_NO_SCHEDULE) { return }
     $psArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Self`" update background"
@@ -1210,6 +1225,9 @@
       if ($task -and $task.State -ne 'Disabled' -and @($task.Triggers).Count -gt 0 -and $actions.Count -eq 1 -and $actions[0].Execute -eq $action.Execute -and $actions[0].Arguments -eq $action.Arguments) { return }
       throw
     }
+    # Two tasks would run the same update at the same time.
+    $removed = @($SharedTaskName, $OldTaskName | ForEach-Object { Remove-SharedTask $_ })
+    if ($removed -contains $false) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
   }
 
   function Invoke-Setup {
@@ -1262,7 +1280,7 @@
     }
 
     Sync-Link -ShowSkipped
-    Remove-OldLayout -Setup
+    Remove-OldLayout
     Install-VcRuntime
     Install-Git
     # The team proxy step installs the agents, so it goes before the tools,
@@ -1385,7 +1403,8 @@
   function Invoke-Uninstall {
     if (-not $env:BACALT_NO_SCHEDULE) {
       Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-      Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
+      Remove-SharedTask $SharedTaskName | Out-Null
+      Remove-SharedTask $OldTaskName | Out-Null
     }
     if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
       throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask $Admin."

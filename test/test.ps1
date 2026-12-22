@@ -37,7 +37,8 @@ $Skills = Join-Path $Base 'tooling\skills'
 $Self = Join-Path $Base 'install.ps1'
 $Claude = Join-Path $UserHome '.claude\skills'
 $Agents = Join-Path $UserHome '.agents\skills'
-$TaskName = 'BacAlt tooling update'
+$SharedTaskName = 'BacAlt tooling update'
+$TaskName = "$SharedTaskName ($([Environment]::UserName))"
 $NodePin = '24.24.0'
 $script:Failed = $false
 
@@ -56,6 +57,12 @@ function Get-LinkTarget([string]$Path) {
   $target = [string](@($item.Target)[0])
   if ($target.StartsWith('\??\')) { $target = $target.Substring(4) }
   return $target.TrimEnd('\')
+}
+
+# Registers a task with the name every task had before each person got their own.
+function Add-SharedTask([string]$File) {
+  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -File `"$File`" update background"
+  Register-ScheduledTask -TaskName $SharedTaskName -Action $action -Force | Out-Null
 }
 
 function Test-PointsTo([string]$Link, [string]$Target) { return ((Get-LinkTarget $Link) -ieq $Target) }
@@ -133,6 +140,9 @@ try {
   New-Archive 'aaaa' @('alpha', 'taken')
 
   Write-Host '== setup through irm | iex'
+  # Another person on this PC already has an hourly task.
+  $othersFile = 'C:\Users\someone-else\.bacalt\install.ps1'
+  if ($env:CI) { Add-SharedTask $othersFile }
   $out = Invoke-Piped
   Check 'setup downloads the snapshot' { Test-Path -LiteralPath (Join-Path $Skills 'alpha\SKILL.md') }
   Check 'setup records the commit' { (Get-Sha) -eq 'aaaa' }
@@ -150,10 +160,15 @@ try {
   Check "setup removes the old version's snapshot" { Test-Gone (Join-Path $Base 'skills') }
   if ($env:CI) {
     Check 'setup registers the hourly task' { Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue }
+    Check "setup keeps another person's hourly task" { (Get-ScheduledTask -TaskName $SharedTaskName).Actions.Arguments -like "*$othersFile*" }
   }
 
   Write-Host '== setup again'
+  if ($env:CI) { Add-SharedTask $Self }
   $out = Invoke-Piped
+  if ($env:CI) {
+    Check "setup replaces this person's task from before" { (Get-ScheduledTask -TaskName $TaskName) -and -not (Get-ScheduledTask -TaskName $SharedTaskName -ErrorAction SilentlyContinue) }
+  }
   Check 'running setup twice keeps the links' { ($out -notmatch 'Setup stopped') -and (Test-PointsTo (Join-Path $Claude 'alpha') (Join-Path $Skills 'alpha')) }
 
   Write-Host '== tools that fail'
