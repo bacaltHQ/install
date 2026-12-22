@@ -258,6 +258,8 @@ echo '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug"
 check "the hourly update leaves Fair Share alone while that list stays the same" not_logged "^fairshare"
 
 echo "$FS_V14" >"$TMP/proxy/scripts"
+# A computer set up before fairshare-t3 existed.
+rm "$BASE/fairshare-t3"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-moved.log" 2>&1
 check "the hourly update reruns Fair Share for a new version, installing nothing" logged "^fairshare args=--no-install url=http://127.0.0.1:$PORT key=sk-team-good "
 check "the hourly update records the new version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
@@ -300,6 +302,23 @@ make_archive eeee old
 bash "$HOME/.bacalt/install.sh" update >/dev/null 2>&1
 check "the first good update moves the link to the new snapshot" points_to "$HOME/.claude/skills/old" "$HOME/.bacalt/tooling/skills/old"
 check "the first good update removes the old snapshot" not_there "$HOME/.bacalt/skills"
+
+echo "== an hourly update that gets no answer from GitHub"
+export HOME="$TMP/offlinehome"
+mkdir -p "$HOME/.bacalt/bin"
+cp "$ROOT/install.sh" "$HOME/.bacalt/install.sh"
+# Signed in, but every request fails with $FAKE_GH_ERROR.
+cat >"$HOME/.bacalt/bin/gh" <<'EOF_GH'
+#!/bin/sh
+if [ "$1 $2" = "auth token" ]; then echo ghu_faketoken123; exit 0; fi
+echo "$FAKE_GH_ERROR" >&2
+exit 1
+EOF_GH
+chmod +x "$HOME/.bacalt/bin/gh"
+env -u BACALT_ARCHIVE_DIR FAKE_GH_ERROR="error connecting to api.github.com" bash "$HOME/.bacalt/install.sh" update >"$TMP/offline.log" 2>&1 || true
+check "an offline update says GitHub is out of reach" grep -q "Couldn't reach GitHub" "$TMP/offline.log"
+env -u BACALT_ARCHIVE_DIR FAKE_GH_ERROR="gh: Bad credentials (HTTP 401)" bash "$HOME/.bacalt/install.sh" update >"$TMP/refused.log" 2>&1 || true
+check "an update with a refused sign-in says to sign in again" grep -q "Signed out of GitHub" "$TMP/refused.log"
 
 if [ "${1:-}" = "real" ]; then
   : "${GH_TOKEN:?test/test.sh real needs GH_TOKEN}"
