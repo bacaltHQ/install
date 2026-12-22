@@ -698,6 +698,20 @@
     if (($env:Path -split ';') -notcontains $cmd) { $env:Path = "$env:Path;$cmd" }
   }
 
+  # Moves $New to $Dir, and what was there to $Old. When it can't, $Dir keeps
+  # what it had. Move-Item would move a folder that's in use file by file and
+  # leave part of it behind. Directory.Move moves all of it or throws.
+  function Switch-Folder([string]$New, [string]$Dir, [string]$Old) {
+    $had = Test-Path -LiteralPath $Dir
+    if ($had) { [IO.Directory]::Move($Dir, $Old) }
+    try {
+      [IO.Directory]::Move($New, $Dir)
+    } catch {
+      if ($had) { [IO.Directory]::Move($Old, $Dir) }
+      throw
+    }
+  }
+
   # Whether this git.exe is the pinned version. A damaged one can throw.
   function Test-GitVersion([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return $false }
@@ -731,10 +745,7 @@
       Expand-Archive -LiteralPath $zip -DestinationPath $new -Force
       if (-not (Test-GitVersion (Join-Path $new 'cmd\git.exe'))) { throw "it doesn't start" }
       New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
-      # Move-Item would move a folder that's in use file by file, and leave
-      # part of the old Git behind. This moves all of it or throws.
-      if (Test-Path -LiteralPath $dir) { [IO.Directory]::Move($dir, (Join-Path $tmp 'old')) }
-      [IO.Directory]::Move($new, $dir)
+      Switch-Folder $new $dir (Join-Path $tmp 'old')
       Set-GitPath
     } catch {
       Write-Host "WARNING: couldn't install Git ($($_.Exception.Message)), so T3 Code's source control may not work. Everything else does. To try again, run the install command again." -ForegroundColor Yellow
