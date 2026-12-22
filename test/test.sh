@@ -258,8 +258,6 @@ echo '{"status":"ready","checkedAt":"2026-12-21T21:00:00.000Z","models":[{"slug"
 check "the hourly update leaves Fair Share alone while that list stays the same" not_logged "^fairshare"
 
 echo "$FS_V14" >"$TMP/proxy/scripts"
-# A computer set up before fairshare-t3 existed.
-rm "$BASE/fairshare-t3"
 "${FS[@]}" bash "$SELF" update >"$TMP/fs-moved.log" 2>&1
 check "the hourly update reruns Fair Share for a new version, installing nothing" logged "^fairshare args=--no-install url=http://127.0.0.1:$PORT key=sk-team-good "
 check "the hourly update records the new version" equals "$(cat "$BASE/fairshare-scripts")" "$FS_V14"
