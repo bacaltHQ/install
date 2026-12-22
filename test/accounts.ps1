@@ -203,7 +203,7 @@ switch ($Scenario) {
     Set-File (Join-Path $Gh 'login') ''
     Set-File (Join-Path $Ts 'next') @('fail', 'me@gmail.com', 'me@bacalt.bio')
     Set-File (Join-Path $Gh 'next') @('fail', 'me')
-    Invoke-Setup @('', '', '', 'sk-team-wrong-0000', 'irm | iex', 'Hi! Your key: sk-team-other-0002. Bye', 'sk-team-good', '')
+    Invoke-Setup @('', '', '', 'sk-team-wrong-0000', 'irm | iex', 'Hi! Your key: sk-team-other-0002. Bye', 'y', 'sk-team-good', '')
     Check 'setup finishes after every mistake' { $script:Status -eq 0 }
     Check 'it asked every question' { $script:Left -eq 0 }
     Check 'a personal Google account is refused' { Said "you signed in as me@gmail.com, which isn't a bacalt.bio account" }
@@ -222,13 +222,17 @@ switch ($Scenario) {
     Check 'Enter keeps every account' { $script:Status -eq 0 -and $script:Left -eq 0 }
     Check 'it asks about the saved key' { Said 'It belongs to test and ends in good' }
     Check 'the key stays' { Test-File $KeyFile 'sk-team-good' }
+    Invoke-Setup @('', '', 'maybe', 'No')
+    Check 'an unclear answer gets asked again, and no keeps the key' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Said 'Type y or n.') }
+    Invoke-Setup @('', '', 'YES', '')
+    Check 'Enter alone after yes keeps the key' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Test-File $KeyFile 'sk-team-good') }
   }
   'ChangeEverything' {
     $env:FAIRSHARE_KEY = 'sk-team-good'
     Set-File (Join-Path $Gh 'other') 'yes'
     Set-File (Join-Path $Gh 'next') 'other'
     Set-File (Join-Path $Ts 'next') 'other@bacalt.bio'
-    Invoke-Setup @('new', 'NEW', '', 'sk-team-nope-1111', 'sk-team-other-0002', '')
+    Invoke-Setup @('new', 'NEW', '', 'y', 'sk-team-nope-1111', 'yes', 'sk-team-other-0002', '')
     Check 'setup finishes' { $script:Status -eq 0 -and $script:Left -eq 0 }
     Check 'the network account changes' { Test-File (Join-Path $Ts 'login') 'other@bacalt.bio' }
     Check 'the GitHub account changes' { Test-File (Join-Path $Gh 'login') 'other' }

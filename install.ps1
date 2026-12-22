@@ -863,9 +863,9 @@
   }
 
   # Checks the team key with the proxy, and asks for one while a person is there
-  # to answer. It shows whose key it is and asks every time, so a rerun can
-  # always replace a key. Leaves a working key in $State.TeamKey, or returns
-  # $false without one.
+  # to answer. It shows whose key it is and asks whether to update it, and Enter
+  # keeps it. Leaves a working key in $State.TeamKey, or returns $false without
+  # one.
   function Confirm-TeamKey {
     $working = ''
     Get-TeamKey
@@ -884,7 +884,13 @@
         $working = $State.TeamKey
         $name = if ($State.FsName) { $State.FsName } else { 'someone at BacAlt' }
         Write-Host "This team key works. It belongs to $name and $(Get-KeyEnd)."
-        $answer = Get-CleanKey (Read-Hidden "If that's you, press Enter. If not, paste your own team key and press Enter")
+        $answer = Read-Answer 'Update the team key? Type y to update it, or press Enter to keep it [y/N]'
+        if (-not $answer -or $answer -in 'n', 'no') { return $true }
+        if ($answer -notin 'y', 'yes') {
+          Write-Host 'Type y or n. If you want to paste a new key, type y first.'
+          continue
+        }
+        $answer = Get-CleanKey (Read-Hidden 'Paste the new team key and press Enter. It stays hidden. To keep the current key, press Enter alone')
         if (-not $answer) { return $true }
         $State.TeamKey = $answer
         continue
