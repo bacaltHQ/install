@@ -5,11 +5,11 @@
 # install.sh runs this as its first step, so most people never run it by hand.
 # To run only this step, paste this into a terminal:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
 #
 # To go back to Tailscale's own login server:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
 #
 # Commands:
 #
@@ -310,10 +310,10 @@ setup_linux() {
   if ! command -v "$cli" >/dev/null 2>&1 && can_ask; then
     info "Tailscale isn't installed. Installing it with Tailscale's own installer."
     info "It may ask for your computer password. Nothing shows as you type it."
-    curl -fsSL https://tailscale.com/install.sh | sh || info "Tailscale's installer stopped. The reason is above."
+    curl -fsSL --connect-timeout 10 https://tailscale.com/install.sh | sh || info "Tailscale's installer stopped. The reason is above."
   fi
   command -v "$cli" >/dev/null 2>&1 || die "Tailscale isn't installed. Install it with
-      curl -fsSL https://tailscale.com/install.sh | sh
+      curl -fsSL --connect-timeout 10 https://tailscale.com/install.sh | sh
 then run this command again."
   info "Found $("$cli" version 2>/dev/null | head -n 1)."
 

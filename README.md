@@ -25,7 +25,7 @@ Install T3 Code and open it once before you start, so the command can turn on An
 2. Paste this line and press Return:
 
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
+   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
    ```
 
 3. Follow what Terminal says. When it says "Done", quit T3 Code with Command and Q, open it again, then start a new thread.
@@ -124,7 +124,7 @@ This removes the skills, the tools, the hourly update and the `.bacalt` folder. 
 `tailscale.sh` and `tailscale.ps1` do the network step alone, for a computer that needs nothing else. On a Mac or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
+curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
 ```
 
 On Windows, in PowerShell:
@@ -142,7 +142,7 @@ This removes the login server setting. Your BacAlt account stays in the Tailscal
 On a Mac:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
+curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
 ```
 
 On Windows, in PowerShell, or double-click `Reset-Tailscale-Server.reg` from the zip:
@@ -180,7 +180,7 @@ It prints your public key, and makes one first if you don't have one yet. When `
 On a Mac or Linux, paste this into a terminal, then type your computer password when asked:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
+curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
 ```
 
 On Windows, press the Windows key, type PowerShell, click Run as administrator, and paste this:

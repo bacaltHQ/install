@@ -234,7 +234,7 @@ EOF
   check "later: setup says it isn't finished" [ "$STATUS" = 1 ]
   check "later: it lists GitHub" said "Step 2, GitHub: ask a BacAlt admin to invite stranger to bacaltHQ"
   check "later: it lists the team key" said "Step 3, the team key: ask a BacAlt admin"
-  check "later: it repeats the command" said "curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash"
+  check "later: it repeats the command" said "curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash"
   check "later: it doesn't say Done" not_said "Done."
   echo yes >"$HOME/gh/stranger"
   run_setup <<EOF

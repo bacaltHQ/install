@@ -116,7 +116,7 @@ else process.exit(1);
 $FakeTailscale = Join-Path $UserHome 'tailscale.ps1'
 Set-Content -LiteralPath $FakeTailscale -Encoding ASCII -Value @'
 $dir = Join-Path $env:BACALT_HOME 'ts'
-$login = ([string](Get-Content -LiteralPath (Join-Path $dir 'login') -Raw -ErrorAction SilentlyContinue)).Trim()
+$login = "$(Get-Content -LiteralPath (Join-Path $dir 'login') -Raw -ErrorAction SilentlyContinue)".Trim()
 switch ($args[0]) {
   'status' {
     $state = if ($login) { 'Running' } else { 'NeedsLogin' }
@@ -184,7 +184,7 @@ function Invoke-Installer {
   & cmd.exe /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Installer`" >`"$log`" 2>&1 <nul"
   $script:Status = $LASTEXITCODE
   $ErrorActionPreference = $previous
-  $script:Output = [string](Get-Content -LiteralPath $log -Raw)
+  $script:Output = "$(Get-Content -LiteralPath $log -Raw)"
 }
 
 switch ($Scenario) {
