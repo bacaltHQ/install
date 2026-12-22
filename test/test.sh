@@ -337,7 +337,9 @@ printf '#!/bin/sh\n' >"$HOME/.bacalt/bin/open"
 cp "$HOME/.bacalt/bin/open" "$HOME/.bacalt/bin/xdg-open"
 chmod +x "$HOME/.bacalt/bin/"*
 for _ in 1 2; do env -u BACALT_ARCHIVE_DIR FAKE_GH_FLAGS="--clipboard --no-expiring" bash "$ROOT/install.sh" >"$TMP/expiring.log" 2>&1 || true; done
-check "setup replaces a sign-in that expires, once" equals "$(grep -c -- '--clipboard.* --no-expiring' "$HOME/login.log")" 1
+copy="--clipboard"
+if [ "$(uname)" != "Darwin" ] && ! command -v wl-copy >/dev/null && ! command -v xclip >/dev/null && ! command -v xsel >/dev/null; then copy="--clipboard=false"; fi
+check "setup replaces a sign-in that expires, once" equals "$(cat "$HOME/login.log")" "auth login --hostname github.com --git-protocol https --web $copy --no-expiring"
 rm "$HOME/login.log"
 env -u BACALT_ARCHIVE_DIR FAKE_GH_FLAGS="" bash "$ROOT/install.sh" >"$TMP/oldgh.log" 2>&1 || true
 check "an older gh gets no flags it doesn't know" equals "$(cat "$HOME/login.log")" "auth login --hostname github.com --git-protocol https --web"

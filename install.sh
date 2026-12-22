@@ -524,11 +524,11 @@ EOF
   fi
   if has_systemd_user; then
     systemctl --user daemon-reload
-    systemctl --user enable --now "$UNIT.timer" >/dev/null 2>&1
+    systemctl --user enable --now "$UNIT.timer" >/dev/null 2>&1 || return 1
     # Without linger, systemd stops the timer when the person's last session
     # ends, such as SSH on a server. If it's refused, updates run only while
     # they're signed in.
-    loginctl enable-linger >/dev/null 2>&1 || true
+    loginctl --no-ask-password enable-linger >/dev/null 2>&1 || true
     remove_cron_lines
     return 0
   fi
