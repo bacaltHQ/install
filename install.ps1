@@ -250,6 +250,14 @@
     }
   }
 
+  # Whether the GitHub sign-in is gone, rather than GitHub out of reach.
+  # `gh auth status` can't tell: offline, as in the seconds after a PC wakes
+  # up, it calls a good sign-in invalid.
+  function Test-SignedOut([string]$Gh) {
+    if (-not (Get-GhToken)) { return $true }
+    return (-not (Invoke-Native $Gh @('api', 'user', '--silent')) -and $State.Output -match 'HTTP 401')
+  }
+
   # Downloads the repo at commit $Sha and swaps it in for the current snapshot.
   function Install-Snapshot([string]$Sha) {
     $tmp = New-TempDir '.download.'
@@ -727,8 +735,12 @@
     $scripts = Get-FsScriptsUrl
     if (-not $scripts) { return }
     $t3 = Get-T3State
-    $savedT3 = ([string](Get-Content -LiteralPath $FsT3File -Raw -ErrorAction SilentlyContinue)).Trim()
-    if ($scripts -eq ([string](Get-Content -LiteralPath $FsScriptsFile -Raw)).Trim() -and $t3 -ceq $savedT3) { return }
+    # Quotes, not [string]: in Windows PowerShell 5.1 a [string] cast of a
+    # missing file's output stays $null, and Trim() then throws. A PC set up
+    # before fairshare-t3 existed doesn't have the file.
+    $savedT3 = "$(Get-Content -LiteralPath $FsT3File -Raw -ErrorAction SilentlyContinue)".Trim()
+    $savedScripts = "$(Get-Content -LiteralPath $FsScriptsFile -Raw)".Trim()
+    if ($scripts -eq $savedScripts -and $t3 -ceq $savedT3) { return }
     if ((Get-FsSettings) -ne 0) { return }
     $tag = ($scripts.TrimEnd('/') -split '/')[-2]
     if (Invoke-FairShare $scripts '-NoInstall') {
@@ -872,7 +884,7 @@
     $sha = Get-RemoteSha
     if (-not $sha) {
       $gh = Get-Gh
-      if (-not $ArchiveDir -and $gh -and -not (Invoke-Native $gh @('auth', 'status', '--hostname', 'github.com'))) {
+      if (-not $ArchiveDir -and $gh -and (Test-SignedOut $gh)) {
         Write-Note 'Signed out of GitHub, so no updates. Run the install command again to sign in.'
       } else {
         Write-Note "Couldn't reach GitHub. Will try again in an hour."
