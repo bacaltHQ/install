@@ -25,7 +25,8 @@
 #                 in through the browser and keeps the sign-in in Credential Manager.
 #   tooling\      The latest snapshot of the private bacaltHQ/tooling repo.
 #   runtime\      Node.js for the tools, downloaded only when the one on PATH is
-#                 too old, and checked against nodejs.org's checksums.
+#                 too old, and checked against nodejs.org's checksums. Also
+#                 Git, in runtime\git, only when the PC has none.
 #   install.ps1   This script, refreshed from GitHub on every update.
 #
 # Each folder in .bacalt\tooling\skills is linked, as a directory junction, into
@@ -43,6 +44,7 @@
 #
 # test\test.ps1 sets BACALT_HOME, BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL,
 # BACALT_REPO, BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD, BACALT_IGNORE_SYSTEM_NODE,
+# BACALT_IGNORE_SYSTEM_GIT,
 # FAIRSHARE_URL, FAIRSHARE_KEY and BACALT_FAIRSHARE_SCRIPTS, which serves
 # setup.ps1 from somewhere else. BACALT_SKIP_TOOLS=1 installs the skills without
 # the tools, BACALT_SKIP_FAIRSHARE=1 without the team proxy, and
@@ -76,6 +78,13 @@
   $ShaFile = Join-Path $Snapshot '.bacalt-sha'
   $Bin = Join-Path $Base 'bin'
   $Runtime = Join-Path $Base 'runtime'
+  # Git for Windows' zip, from github.com/git-for-windows/git/releases.
+  $GitTag = 'v2.56.1.windows.2'
+  $GitVersion = '2.56.1.2'
+  $GitSha256 = @{
+    '64-bit' = 'e9a9cad9be796c049d2bf709aadb728d85615011675b8e0c67548bda66f30d28'
+    'arm64' = '84ae1d8b39131a6ad363004a3681cc9fa7490ce8eb82bc4f956fa047a2701caf'
+  }
   $TaskName = 'BacAlt tooling update'
   $OldTaskName = 'BacAlt skills update'
   $LogFile = Join-Path $Base 'update.log'
@@ -677,6 +686,58 @@
     return (@($names) -join ', ')
   }
 
+  # Puts .bacalt\runtime\git\cmd on the user PATH, or takes it off. It goes
+  # last, so a Git the person installs later wins.
+  function Set-GitPath([switch]$Remove) {
+    $cmd = Join-Path $Runtime 'git\cmd'
+    $parts = @("$([Environment]::GetEnvironmentVariable('Path', 'User'))" -split ';' | Where-Object { $_ })
+    $has = $parts -contains $cmd
+    if ($Remove) {
+      if ($has) { [Environment]::SetEnvironmentVariable('Path', (@($parts | Where-Object { $_ -ne $cmd }) -join ';'), 'User') }
+      return
+    }
+    if (-not $has) { [Environment]::SetEnvironmentVariable('Path', (($parts + $cmd) -join ';'), 'User') }
+    if (($env:Path -split ';') -notcontains $cmd) { $env:Path = "$env:Path;$cmd" }
+  }
+
+  # Downloads Git into .bacalt\runtime\git when the PC has none. T3 Code's
+  # source control needs it. This is MinGit, the zip Git for Windows publishes
+  # for use by other programs, because its normal installer always asks for
+  # admin rights. Only setup calls this. The skills and tools work without it.
+  function Install-Git {
+    $ignoreSystem = [bool]$env:BACALT_IGNORE_SYSTEM_GIT
+    if ($env:BACALT_SKIP_TOOLS -or ($ArchiveDir -and -not $ignoreSystem)) { return }
+    $dir = Join-Path $Runtime 'git'
+    $git = Join-Path $dir 'cmd\git.exe'
+    $found = Get-Command git -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($found -and $found.Source -ne $git -and -not $ignoreSystem) { return }
+    $want = 'git version ' + $GitTag.TrimStart('v')
+    if ((Test-Path -LiteralPath $git) -and ((& $git --version 2>$null) -eq $want)) {
+      Set-GitPath
+      return
+    }
+    Write-Host "Downloading Git, which T3 Code's source control needs..."
+    $tmp = $null
+    try {
+      $tmp = New-TempDir '.git.'
+      $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { '64-bit' }
+      $zip = Join-Path $tmp 'git.zip'
+      Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/git-for-windows/git/releases/download/$GitTag/MinGit-$GitVersion-$arch.zip" -OutFile $zip
+      if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $GitSha256[$arch]) { throw 'the download failed its checksum check' }
+      $new = Join-Path $tmp 'new'
+      Expand-Archive -LiteralPath $zip -DestinationPath $new -Force
+      if ((& (Join-Path $new 'cmd\git.exe') --version 2>$null) -ne $want) { throw "it doesn't start" }
+      New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
+      if (Test-Path -LiteralPath $dir) { Move-Item -LiteralPath $dir -Destination (Join-Path $tmp 'old') }
+      Move-Item -LiteralPath $new -Destination $dir
+      Set-GitPath
+    } catch {
+      Write-Host "WARNING: couldn't install Git ($($_.Exception.Message)), so T3 Code's source control may not work. Everything else does. To try again, run the install command again." -ForegroundColor Yellow
+    } finally {
+      if ($tmp) { Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue }
+    }
+  }
+
   function Test-NodeVersion([string]$Path, [string]$Minimum) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $false }
     try {
@@ -1190,6 +1251,7 @@
     Sync-Link -ShowSkipped
     Remove-OldLayout -Setup
     Install-VcRuntime
+    Install-Git
     # The team proxy step installs the agents, so it goes before the tools,
     # which need them.
     $proxyOk = $true
@@ -1324,6 +1386,7 @@
         }
       }
     }
+    Set-GitPath -Remove
     $nodeLink = Join-Path $Runtime 'node'
     if (Get-LinkTarget $nodeLink) { Remove-Link $nodeLink }
     Remove-Item -Recurse -Force -LiteralPath $Base -ErrorAction SilentlyContinue
