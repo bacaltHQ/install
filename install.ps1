@@ -1,8 +1,16 @@
-# Installs the BacAlt skills and tools on Windows and keeps them up to date.
+# Sets up a Windows PC for BacAlt, and keeps the skills and tools up to date.
 #
-# To install, repair or sign in again, paste this into PowerShell:
+# To install, repair, or change an account or the team key, paste this into
+# PowerShell:
 #
 #   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1 | iex
+#
+# Setup has four steps: the BacAlt network (tailscale.ps1), GitHub, the team key,
+# and the install. Every run goes through all four. A step that's already done
+# shows which account it uses, and the person can keep or change it. A step that
+# waits for an admin says who to ask and what to send. The person can leave it
+# for later, and the steps that don't need it still run. Setup keeps no record of
+# its progress: each step checks the real state, so a rerun can start anywhere.
 #
 # After that, %USERPROFILE%\.bacalt\install.ps1 takes one of these commands:
 #
@@ -27,8 +35,8 @@
 # connects them to the BacAlt team proxy with the person's team key. Then the
 # snapshot's scripts\tools\main.mjs installs and checks the tools listed in its
 # tools\tools.json. A scheduled task runs update every hour and at sign-in. No
-# step needs git. Only one needs admin rights: setup installs the Microsoft
-# Visual C++ runtime if it's missing, and Windows asks for permission once.
+# step needs git. Windows asks for permission for Tailscale and its login server
+# setting, and for the Microsoft Visual C++ runtime, if they're missing.
 #
 # This script runs two ways: piped into Invoke-Expression, where it has no file
 # and must never call exit, and as a file from the scheduled task.
@@ -37,7 +45,10 @@
 # BACALT_REPO, BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD, BACALT_IGNORE_SYSTEM_NODE,
 # FAIRSHARE_URL, FAIRSHARE_KEY and BACALT_FAIRSHARE_SCRIPTS, which serves
 # setup.ps1 from somewhere else. BACALT_SKIP_TOOLS=1 installs the skills without
-# the tools, and BACALT_SKIP_FAIRSHARE=1 without the team proxy.
+# the tools, BACALT_SKIP_FAIRSHARE=1 without the team proxy, and
+# BACALT_SKIP_NETWORK=1 leaves the BacAlt network alone. test\accounts.ps1 answers
+# setup's questions from the file BACALT_TEST_ANSWERS, and sets
+# BACALT_POLL_SECONDS and BACALT_NO_OPEN, which keeps the browser closed.
 #
 # Keep this file ASCII only: Windows PowerShell 5.1 reads files as ANSI.
 
@@ -48,6 +59,10 @@
   $InBackground = ($args.Count -gt 1 -and [string]$args[1] -eq 'background')
 
   $InstallerUrl = if ($env:BACALT_INSTALLER_URL) { $env:BACALT_INSTALLER_URL } else { 'https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1' }
+  $InstallLine = "[Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://raw.githubusercontent.com/bacaltHQ/install/main/install.ps1 | iex"
+  $Org = 'bacaltHQ'
+  # Who people ask for access. This repo is public, so think before naming someone.
+  $Admin = if ($env:BACALT_ADMIN_CONTACT) { $env:BACALT_ADMIN_CONTACT } else { 'a BacAlt admin' }
   $Repo = if ($env:BACALT_REPO) { $env:BACALT_REPO } else { 'bacaltHQ/tooling' }
   $ArchiveDir = $env:BACALT_ARCHIVE_DIR
   $UserHome = if ($env:BACALT_HOME) { $env:BACALT_HOME } else { $HOME }
@@ -83,7 +98,9 @@
   # Shared state. A hashtable, so functions can write to it without scope tricks.
   $State = @{
     Output = ''; Background = ($Mode -eq 'update' -and $InBackground)
-    TeamKey = ''; FsUrl = $Proxy; FsAgyModel = ''; FsAgyModels = ''
+    TeamKey = ''; FsUrl = $Proxy; FsName = ''; FsAgyModel = ''; FsAgyModels = ''
+    NetworkAccount = ''; GitHubLogin = ''; GitHubTodo = 'sign in with your own GitHub account when setup asks.'
+    Unfinished = $false
   }
 
   $ProgressPreference = 'SilentlyContinue'
@@ -122,6 +139,162 @@
     return $path
   }
 
+  # ---- Questions ----
+  # Without a person at a console, as in the hourly task, in tests or when an
+  # agent runs setup, every question returns $null and the caller carries on.
+
+  # True when a person can answer a question. test\accounts.ps1 puts the
+  # answers in the file BACALT_TEST_ANSWERS, because it has no console.
+  function Test-CanAsk {
+    if ($env:BACALT_TEST_ANSWERS) { return $true }
+    return (-not $State.Background -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected)
+  }
+
+  # Takes the next line from the test's answers.
+  function Get-TestAnswer {
+    $lines = @(Get-Content -LiteralPath $env:BACALT_TEST_ANSWERS)
+    if ($lines.Count -eq 0) { throw 'the test ran out of answers' }
+    Set-Content -LiteralPath $env:BACALT_TEST_ANSWERS -Value @($lines | Select-Object -Skip 1)
+    return $lines[0]
+  }
+
+  # Shows a question and returns the answer in lower case, or $null when nobody
+  # can answer.
+  function Read-Answer([string]$Question) {
+    if (-not (Test-CanAsk)) { return $null }
+    if ($env:BACALT_TEST_ANSWERS) {
+      Write-Host $Question
+      $answer = Get-TestAnswer
+    } else {
+      $answer = Read-Host $Question
+    }
+    return (([string]$answer) -replace '[\s"]', '').ToLowerInvariant()
+  }
+
+  # Like Read-Answer, but waits only $Seconds for the person to start typing and
+  # returns 'timeout' when they don't.
+  function Read-AnswerFor([int]$Seconds) {
+    if (-not (Test-CanAsk)) { return $null }
+    if (-not $env:BACALT_TEST_ANSWERS) {
+      $until = (Get-Date).AddSeconds($Seconds)
+      while (-not [Console]::KeyAvailable) {
+        if ((Get-Date) -ge $until) { return 'timeout' }
+        Start-Sleep -Milliseconds 200
+      }
+    }
+    return (Read-Answer 'Your answer')
+  }
+
+  # Like Read-Answer, without showing what's typed. It also takes the rest of a
+  # pasted message, so its other lines don't answer the next question.
+  function Read-Hidden([string]$Question) {
+    if (-not (Test-CanAsk)) { return $null }
+    if ($env:BACALT_TEST_ANSWERS) {
+      Write-Host $Question
+      return [string](Get-TestAnswer)
+    }
+    $secure = Read-Host -AsSecureString $Question
+    $text = (New-Object System.Net.NetworkCredential('', $secure)).Password
+    try {
+      Start-Sleep -Milliseconds 300
+      while ([Console]::KeyAvailable) {
+        $text += [Console]::ReadKey($true).KeyChar
+        if (-not [Console]::KeyAvailable) { Start-Sleep -Milliseconds 100 }
+      }
+    } catch {
+      # Some hosts can't look ahead. The first line is enough there.
+    }
+    return $text
+  }
+
+  # Offers another try after a problem. Returns $false to go on without this step.
+  function Confirm-Retry {
+    $answer = Read-Answer 'Press Enter to try again, or type later to leave this step for another time'
+    return ($null -ne $answer -and $answer -ne 'later')
+  }
+
+  function Write-Step([int]$Number, [string]$Message) {
+    Write-Host ''
+    Write-Host "Step $Number of 4: $Message" -ForegroundColor Cyan
+  }
+
+  function Open-Page([string]$Url) {
+    if (-not $env:BACALT_NO_OPEN) { Start-Process $Url }
+  }
+
+  # ---- Step 1: the BacAlt network ----
+
+  function Test-Proxy {
+    try {
+      Invoke-WebRequest -UseBasicParsing -TimeoutSec 10 -Uri "$Proxy/v0/resource/plugins/fairshare/usage" | Out-Null
+      return $true
+    } catch {
+      return $false
+    }
+  }
+
+  # The proxy can take a few seconds to answer after a PC joins the network.
+  function Wait-ForProxy {
+    for ($i = 0; $i -lt 5; $i++) {
+      if ($i -gt 0) { Start-Sleep -Seconds 2 }
+      if (Test-Proxy) { return $true }
+    }
+    return $false
+  }
+
+  # Joins the BacAlt network with tailscale.ps1, which sits next to this script.
+  # It runs in its own PowerShell on this console. Returns $false when that has
+  # to wait.
+  function Connect-Network {
+    $script = Join-Path $Base ('.tailscale.' + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.ps1')
+    $savedNested = $env:BACALT_FROM_INSTALLER
+    $savedAdmin = $env:BACALT_ADMIN_CONTACT
+    try {
+      while (-not (Test-Path -LiteralPath $script)) {
+        try {
+          $uri = [uri]($InstallerUrl.Substring(0, $InstallerUrl.LastIndexOf('/')) + '/tailscale.ps1')
+          if ($uri.IsFile) {
+            Copy-Item -LiteralPath $uri.LocalPath -Destination $script
+          } else {
+            Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 -Uri $uri -OutFile $script
+          }
+        } catch {
+          Remove-Item -LiteralPath $script -ErrorAction SilentlyContinue
+          Write-Host "Couldn't download the network setup. Check your internet connection."
+          if (-not (Confirm-Retry)) { return $false }
+        }
+      }
+      $connected = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, 'connected')
+      # Leave Tailscale alone on a PC that reaches the proxy some other way.
+      if (-not (Invoke-Native 'powershell.exe' $connected) -and (Test-Proxy)) {
+        Write-Host "This PC already reaches the BacAlt team proxy, so there's nothing to do."
+        return $true
+      }
+      $env:BACALT_FROM_INSTALLER = '1'
+      $env:BACALT_ADMIN_CONTACT = $Admin
+      while ($true) {
+        $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" setup" -NoNewWindow -Wait -PassThru
+        # 3 means the person already chose to do this later.
+        if ($process.ExitCode -eq 3) { return $false }
+        if ($process.ExitCode -eq 0) {
+          if (Wait-ForProxy) {
+            if (Invoke-Native 'powershell.exe' $connected) { $State.NetworkAccount = ([string]@($State.Output -split "`n")[-1]).Trim() }
+            return $true
+          }
+          Write-Host "This PC is on the BacAlt network, but the team proxy at $Proxy doesn't answer."
+          Write-Host "If Tailscale's menu shows another account as the active one, pick your BacAlt account there. If not, tell $Admin that the team proxy doesn't answer."
+        }
+        if (-not (Confirm-Retry)) { return $false }
+      }
+    } finally {
+      $env:BACALT_FROM_INSTALLER = $savedNested
+      $env:BACALT_ADMIN_CONTACT = $savedAdmin
+      Remove-Item -LiteralPath $script -ErrorAction SilentlyContinue
+    }
+  }
+
+  # ---- Step 2: GitHub ----
+
   function Get-Gh {
     $local = Join-Path $Bin 'gh.exe'
     if (Test-Path -LiteralPath $local) { return $local }
@@ -156,15 +329,24 @@
     }
   }
 
+  # Returns $false when the GitHub CLI has to wait.
   function Confirm-Gh {
-    if ($env:BACALT_GH_DOWNLOAD -or -not (Get-Gh)) {
+    if (-not $env:BACALT_GH_DOWNLOAD -and (Get-Gh)) { return $true }
+    while ($true) {
       try {
         Install-Gh
+        return $true
       } catch {
-        throw "couldn't download the GitHub CLI ($($_.Exception.Message)). Check your internet connection and run the command again."
+        Write-Host "Couldn't download the GitHub CLI ($($_.Exception.Message)). Check your internet connection."
+        if (-not (Confirm-Retry)) { return $false }
       }
     }
-    return (Get-Gh)
+  }
+
+  # Returns one field of a GitHub API answer, or '' when the call fails.
+  function Get-GhField([string]$Gh, [string]$Path, [string]$Field) {
+    if (-not (Invoke-Native $Gh @('api', $Path, '--jq', $Field))) { return '' }
+    return ([string]@($State.Output -split "`n")[-1]).Trim()
   }
 
   function Test-CanRead([string]$Gh) {
@@ -184,10 +366,12 @@
     } else {
       Write-Host '  2. Type the code shown below there.'
     }
-    Write-Host '  3. Click Continue, then Authorize GitHub CLI.'
+    Write-Host '  3. Check that the page shows your own GitHub account, the one you use for BacAlt.'
+    Write-Host '  4. Click Continue, then Authorize GitHub CLI.'
+    Write-Host 'No GitHub account yet? Create one at https://github.com/signup first.'
     Write-Host 'This window waits here until you are done.'
     Write-Host ''
-    Start-Process 'https://github.com/login/device'
+    Open-Page 'https://github.com/login/device'
     # No console input, so gh prints the code and waits instead of asking questions.
     $empty = [System.IO.Path]::GetTempFileName()
     try {
@@ -210,34 +394,108 @@
     return ($State.Output -match 'Expiring token')
   }
 
-  # Makes sure this PC's GitHub sign-in can read the tooling repo.
-  function Confirm-Access([string]$Gh) {
-    if (Test-CanRead $Gh) {
-      if (-not (Test-SignInExpires $Gh)) { return }
-      Write-Host ''
-      Write-Host "This PC's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
-      if (-not (Invoke-SignIn $Gh)) {
-        Write-Host "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry." -ForegroundColor Yellow
-        return
-      }
-      if (Test-CanRead $Gh) { return }
-    }
-    if (-not (Invoke-Native $Gh @('auth', 'status', '--hostname', 'github.com'))) {
-      if (-not (Invoke-SignIn $Gh)) {
-        throw "the GitHub sign-in didn't finish. Run the command again to retry."
-      }
-      if (Test-CanRead $Gh) { return }
-    }
-    $login = 'you signed in with'
-    if (Invoke-Native $Gh @('api', 'user', '--jq', '.login')) { $login = $State.Output }
-    throw (@(
-        "the GitHub account $login can't open $Repo yet.",
-        "  - If a bacaltHQ admin invited you, accept the invitation at https://github.com/orgs/bacaltHQ/invitation, then run the command again.",
-        "  - If not, send your GitHub username to a bacaltHQ admin and ask for access.",
-        "  - To sign in with a different account, run this, then the command again:",
-        "      & `"$Gh`" auth logout --hostname github.com"
-      ) -join "`n")
+  # Signs in with another GitHub account. gh keeps the old one, but stops using it.
+  function Switch-GitHub([string]$Gh) {
+    Write-Host ''
+    Write-Host "Your browser may still be signed in to GitHub as $($State.GitHubLogin). It opens GitHub's sign-out page now."
+    Write-Host 'Sign out there, then sign in with the right account: https://github.com/logout'
+    Open-Page 'https://github.com/logout'
+    if ($null -eq (Read-Answer 'When your browser shows the right account, press Enter')) { return $false }
+    if (Invoke-SignIn $Gh) { return $true }
+    Write-Host "The GitHub sign-in didn't finish."
+    return $false
   }
+
+  # Says what the signed-in account is waiting for, given its membership.
+  function Write-AccessHelp([string]$Membership) {
+    $login = $State.GitHubLogin
+    Write-Host ''
+    Write-Host "You're signed in to GitHub as $login, but that account can't open the BacAlt files yet." -ForegroundColor Yellow
+    if ($Membership -eq 'pending') {
+      Write-Host "You've been invited, and the invitation is waiting for you:"
+      Write-Host "  Open https://github.com/orgs/$Org/invitation and click Join."
+      $State.GitHubTodo = "accept your invitation at https://github.com/orgs/$Org/invitation"
+    } elseif ($Membership -eq 'active') {
+      Write-Host "You're a member of $Org, but not of its staff team. Send this to ${Admin}:"
+      Write-Host "  `"Please add my GitHub account to the staff team in $Org. My username is $login.`""
+      $State.GitHubTodo = "ask $Admin to add $login to the staff team in $Org."
+    } else {
+      Write-Host "Send this to ${Admin}:"
+      Write-Host "  `"Please invite me to $Org on GitHub. My username is $login.`""
+      Write-Host 'GitHub then emails you an invitation. Open it and click Join.'
+      $State.GitHubTodo = "ask $Admin to invite $login to $Org, then accept at https://github.com/orgs/$Org/invitation"
+    }
+  }
+
+  # Waits until the signed-in account can read the tooling repo, and says so
+  # again when what it waits for changes. Returns 'ready', 'later' or 'new'.
+  function Wait-ForAccess([string]$Gh) {
+    $seconds = if ($env:BACALT_POLL_SECONDS) { [int]$env:BACALT_POLL_SECONDS } else { 15 }
+    $shown = 'unset'
+    while ($true) {
+      $membership = Get-GhField $Gh "user/memberships/orgs/$Org" '.state'
+      if ($membership -ne $shown) {
+        Write-AccessHelp $membership
+        $shown = $membership
+        if (-not (Test-CanAsk)) { return 'later' }
+        if ($membership -eq 'pending') { Open-Page "https://github.com/orgs/$Org/invitation" }
+        Write-Host ''
+        Write-Host "This window checks every $seconds seconds and goes on by itself once you have access."
+        Write-Host '  - Wrong GitHub account? Type new and press Enter.'
+        Write-Host "  - Don't want to wait? Type later and press Enter. Setup does the other steps now."
+      }
+      $answer = Read-AnswerFor $seconds
+      if ($null -eq $answer) { return 'later' }
+      if ($answer -eq 'new' -or $answer -eq 'later') { return $answer }
+      if (Test-CanRead $Gh) { return 'ready' }
+    }
+  }
+
+  # Signs this PC in to GitHub with an account that can read the tooling repo.
+  # Returns $false when that has to wait.
+  function Connect-GitHub {
+    if (-not (Confirm-Gh)) { return $false }
+    $gh = Get-Gh
+    $fresh = $false
+    $waited = $false
+    while ($true) {
+      $State.GitHubLogin = Get-GhField $gh 'user' '.login'
+      if (Test-CanRead $gh) {
+        $as = if ($State.GitHubLogin) { " as $($State.GitHubLogin)" } else { '' }
+        Write-Host "Signed in to GitHub$as. This account can open the BacAlt files."
+        if ($fresh) { return $true }
+        if (Test-SignInExpires $gh) {
+          Write-Host "This PC's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
+          if (Invoke-SignIn $gh) { $fresh = $true; continue }
+          Write-Host "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry." -ForegroundColor Yellow
+          return $true
+        }
+        if ($waited) { return $true }
+        if ((Read-Answer 'Press Enter to keep this account, or type new to use another one') -ne 'new') { return $true }
+        if (Switch-GitHub $gh) { $fresh = $true }
+      } elseif ($State.GitHubLogin) {
+        $result = Wait-ForAccess $gh
+        if ($result -eq 'later') { return $false }
+        if ($result -eq 'ready') { $waited = $true } elseif (Switch-GitHub $gh) { $fresh = $true }
+      } elseif (-not (Test-SignedOut $gh)) {
+        Write-Host "Couldn't reach GitHub. Check your internet connection."
+        if (-not (Confirm-Retry)) { return $false }
+      } elseif (Invoke-SignIn $gh) {
+        # A sign-in that gh can't use afterwards would otherwise loop forever.
+        if (-not (Get-GhField $gh 'user' '.login')) {
+          Write-Host "GitHub signed you in, but the sign-in doesn't work. Tell $Admin."
+          if (-not (Confirm-Retry)) { return $false }
+        }
+        $fresh = $true
+      } else {
+        Write-Host ''
+        Write-Host "The GitHub sign-in didn't finish. A code works for 15 minutes, and a new try gives you a new one."
+        if (-not (Confirm-Retry)) { return $false }
+      }
+    }
+  }
+
+  # ---- The skills and the update task ----
 
   function Get-RemoteSha {
     if ($ArchiveDir) {
@@ -582,19 +840,71 @@
   # setup.ps1 to run, and runs it. .bacalt\fairshare-scripts records that
   # version.
 
-  # Sets $State.TeamKey: FAIRSHARE_KEY, the saved key, or with -Ask, one the
-  # person pastes. It asks only in a console a person uses, never in the
-  # hourly task or in tests.
-  function Get-TeamKey([switch]$Ask) {
+  # Sets $State.TeamKey to FAIRSHARE_KEY or the saved key.
+  function Get-TeamKey {
     $key = $env:FAIRSHARE_KEY
     if (-not $key) { $key = [Environment]::GetEnvironmentVariable('FAIRSHARE_KEY', 'User') }
-    if (-not $key -and $Ask -and -not $State.Background -and -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected) {
-      Write-Host 'Paste your team key from a BacAlt admin and press Enter. It stays hidden.'
-      Write-Host 'To skip this for now, press Enter alone.'
-      $secure = Read-Host -AsSecureString 'Team key'
-      $key = (New-Object System.Net.NetworkCredential('', $secure)).Password
+    $State.TeamKey = Get-CleanKey $key
+  }
+
+  # Returns the team key in the pasted text, which may be a whole message. Keys
+  # from the team proxy's page start with sk-team-.
+  function Get-CleanKey([string]$Text) {
+    $m = [regex]::Match($Text, 'sk-team-[A-Za-z0-9._-]+')
+    if ($m.Success) { return $m.Value.TrimEnd('.') }
+    return ($Text -replace '[\s"'']', '')
+  }
+
+  # The end of the team key, to tell keys apart without showing one.
+  function Get-KeyEnd {
+    $key = $State.TeamKey
+    if ($key.Length -ge 12) { return "ends in $($key.Substring($key.Length - 4))" }
+    return "is $($key.Length) characters long"
+  }
+
+  # Checks the team key with the proxy, and asks for one while a person is there
+  # to answer. It shows whose key it is and asks every time, so a rerun can
+  # always replace a key. Leaves a working key in $State.TeamKey, or returns
+  # $false without one.
+  function Confirm-TeamKey {
+    $working = ''
+    Get-TeamKey
+    while ($true) {
+      if (-not $State.TeamKey) {
+        Write-Host "Your team key connects Claude Code, Codex and Antigravity to BacAlt's shared subscriptions."
+        Write-Host "It starts with sk-team-. No key yet? Ask ${Admin}: `"Please create a team key for me.`""
+        $answer = Read-Hidden 'Paste your team key and press Enter. It stays hidden. To do this later, press Enter alone'
+        if ($null -eq $answer) { Write-Host "There's no team key on this PC yet." }
+        $State.TeamKey = Get-CleanKey $answer
+        if (-not $State.TeamKey) { return $false }
+      }
+
+      $status = if ($State.TeamKey -match '^[A-Za-z0-9._-]+$') { Get-FsSettings } else { 3 }
+      if ($status -eq 0) {
+        $working = $State.TeamKey
+        $name = if ($State.FsName) { $State.FsName } else { 'someone at BacAlt' }
+        Write-Host "This team key works. It belongs to $name and $(Get-KeyEnd)."
+        $answer = Get-CleanKey (Read-Hidden "If that's you, press Enter. If not, paste your own team key and press Enter")
+        if (-not $answer) { return $true }
+        $State.TeamKey = $answer
+        continue
+      }
+      if ($status -eq 1) {
+        Write-Host "Couldn't reach the BacAlt team proxy at $Proxy to check your team key."
+        if (Confirm-Retry) { continue }
+        $State.TeamKey = ''
+        return $false
+      }
+      if ($status -eq 2) {
+        Write-Host "The BacAlt team proxy didn't accept that team key. It $(Get-KeyEnd). Copy the whole key again, or ask $Admin for a new one." -ForegroundColor Yellow
+      } else {
+        Write-Host "That doesn't look like a team key. A team key starts with sk-team- and has no spaces." -ForegroundColor Yellow
+      }
+      # Go back to the key that worked, if there was one.
+      $State.TeamKey = $working
+      if (-not (Test-CanAsk)) { return $false }
+      Write-Host ''
     }
-    $State.TeamKey = ([string]$key) -replace '\s', ''
   }
 
   # Returns the folder of setup scripts for the Fair Share version the proxy
@@ -613,11 +923,12 @@
     return $null
   }
 
-  # Reads this person's settings from the proxy into $State, as the usage page
+  # Reads this person's name and settings from the proxy into $State, as the usage page
   # does. Returns 0, 2 when the proxy refuses the key, or 1 when it can't be
   # reached.
   function Get-FsSettings {
     $State.FsUrl = $Proxy
+    $State.FsName = ''
     $State.FsAgyModel = ''
     $State.FsAgyModels = ''
     try {
@@ -630,7 +941,13 @@
     }
     if ($content -is [byte[]]) { $content = [Text.Encoding]::UTF8.GetString($content) }
     $setup = $null
-    try { $setup = (ConvertFrom-Json ([string]$content)).setup } catch { $setup = $null }
+    try {
+      $answer = ConvertFrom-Json ([string]$content)
+      $setup = $answer.setup
+      $State.FsName = [string]$answer.name
+    } catch {
+      $setup = $null
+    }
     if ($setup) {
       if ($setup.public_url) { $State.FsUrl = ([string]$setup.public_url).TrimEnd('/') }
       if ($setup.agy_model) { $State.FsAgyModel = [string]$setup.agy_model }
@@ -708,33 +1025,13 @@
     $env:Path = (@($all -split ';' | Where-Object { $_ } | Select-Object -Unique) -join ';')
   }
 
-  # Connects the agents to the team proxy during setup. When it can't, it says
-  # why and returns $false, and setup goes on: the skills and tools don't need
-  # it.
+  # Connects the agents to the team proxy with the key from Confirm-TeamKey. When
+  # it can't, it says why and returns $false, and setup goes on: the skills and
+  # tools don't need it.
   function Connect-TeamProxy {
-    if ($env:BACALT_SKIP_FAIRSHARE) { return $true }
-    Write-Host ''
-    Get-TeamKey -Ask
-    if (-not $State.TeamKey) {
-      Write-Host "Skipped connecting Claude Code, Codex and Antigravity to the BacAlt team proxy, because there's no team key. Run the command again once a BacAlt admin gives you one."
-      return $false
-    }
-    if ($State.TeamKey -notmatch '^[A-Za-z0-9._-]+$') {
-      Write-Host "WARNING: that doesn't look like a team key. Copy it again from the BacAlt admin's message, then run the command again." -ForegroundColor Yellow
-      return $false
-    }
-    $status = Get-FsSettings
-    if ($status -eq 2) {
-      Write-Host "WARNING: the BacAlt team proxy didn't accept that team key. Check it with a BacAlt admin, then run the command again." -ForegroundColor Yellow
-      return $false
-    }
-    if ($status -ne 0) {
-      Write-Host "WARNING: couldn't reach the BacAlt team proxy at $Proxy. Connect this PC to the BacAlt network (step 1), then run the command again." -ForegroundColor Yellow
-      return $false
-    }
     $scripts = Get-FsScriptsUrl
     if (-not $scripts) {
-      Write-Host "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask IT." -ForegroundColor Yellow
+      Write-Host "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask $Admin." -ForegroundColor Yellow
       return $false
     }
     Write-Host 'Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy...'
@@ -742,11 +1039,13 @@
     $ok = Invoke-FairShare $scripts
     Update-ProcessPath
     if (-not $ok) {
-      Write-Host 'WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT.' -ForegroundColor Yellow
+      Write-Host "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask $Admin." -ForegroundColor Yellow
       return $false
     }
     Set-Content -LiteralPath $FsScriptsFile -Value $scripts
     Set-Content -LiteralPath $FsT3File -Value $t3
+    # A rerun in this same window must find the new key, not the one it opened with.
+    if ($env:FAIRSHARE_KEY) { $env:FAIRSHARE_KEY = $State.TeamKey }
     if ($t3 -eq 'none') {
       Write-Host "T3 Code hasn't been opened on this PC yet, so Antigravity isn't set up in it. Open T3 Code once. The hourly update then sets it up."
     }
@@ -788,7 +1087,7 @@
     $scripts = (Get-Content -LiteralPath $FsScriptsFile -Raw).Trim()
     if ($scripts -cnotmatch $FsScriptsPattern) { return }
     if (-not (Invoke-FairShare $scripts '-Undo')) {
-      throw "couldn't disconnect the agents from the BacAlt team proxy, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
+      throw "couldn't disconnect the agents from the BacAlt team proxy, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask $Admin."
     }
   }
 
@@ -831,20 +1130,48 @@
   }
 
   function Invoke-Setup {
-    Write-Host 'Installing the BacAlt skills and tools...'
     New-Item -ItemType Directory -Force -Path $Base | Out-Null
-    if (-not $ArchiveDir) {
-      $gh = Confirm-Gh
-      Confirm-Access $gh
+    Write-Host 'Setting up this PC for BacAlt.'
+    Write-Host ''
+    Write-Host "You need three things, which $Admin can give you:"
+    Write-Host '  - a bacalt.bio Google account'
+    Write-Host "  - an invitation to $Org on GitHub, for your own GitHub account"
+    Write-Host '  - a team key'
+    Write-Host 'Missing one? Go ahead anyway. Setup tells you what to ask for. You can close this'
+    Write-Host 'window at any time and paste the same command again later.'
+
+    $networkOk = $true
+    $githubOk = $true
+    $keyOk = $true
+
+    Write-Step 1 'connect to the BacAlt network'
+    if ($env:BACALT_SKIP_NETWORK) { Write-Host 'Skipped.' } else { $networkOk = Connect-Network }
+
+    Write-Step 2 'sign in to GitHub'
+    if ($ArchiveDir) { Write-Host 'Skipped.' } else { $githubOk = Connect-GitHub }
+
+    Write-Step 3 'add your team key'
+    if ($env:BACALT_SKIP_FAIRSHARE) {
+      Write-Host 'Skipped.'
+    } elseif (-not $networkOk) {
+      Write-Host 'Your team key can be checked only on the BacAlt network, so this waits for step 1.'
+      $keyOk = $false
+    } else {
+      $keyOk = Confirm-TeamKey
     }
 
-    $sha = Get-RemoteSha
-    if (-not $sha) { throw "couldn't look up the latest version. Check your internet connection and run the command again." }
-    if ($sha -ne (Get-CurrentSha)) {
-      Write-Host 'Downloading the skills and tools...'
-      if (-not (Install-Snapshot $sha)) {
-        throw "couldn't download the skills and tools ($($State.Output)). Check your internet connection and run the command again."
+    Write-Step 4 'install the agents, skills and tools'
+    if ($githubOk) {
+      $sha = Get-RemoteSha
+      if (-not $sha) { throw "couldn't look up the latest version. Check your internet connection and run the command again." }
+      if ($sha -ne (Get-CurrentSha)) {
+        Write-Host 'Downloading the skills and tools...'
+        if (-not (Install-Snapshot $sha)) {
+          throw "couldn't download the skills and tools ($($State.Output)). Check your internet connection and run the command again."
+        }
       }
+    } else {
+      Write-Host 'The skills and tools wait for step 2.'
     }
 
     if ((Save-Installer) -eq 'failed' -and -not (Test-Path -LiteralPath $Self)) {
@@ -856,9 +1183,16 @@
     Install-VcRuntime
     # The team proxy step installs the agents, so it goes before the tools,
     # which need them.
-    $proxyOk = Connect-TeamProxy
+    $proxyOk = $true
+    if (-not $keyOk) {
+      Write-Host 'Connecting Claude Code, Codex and Antigravity waits for your team key.'
+    } elseif (-not $env:BACALT_SKIP_FAIRSHARE) {
+      $proxyOk = Connect-TeamProxy
+    }
     $toolsOk = Invoke-Tools 'update'
 
+    # The hourly task also finishes the skills and tools by itself once GitHub
+    # gives access.
     $scheduled = $true
     try {
       Register-UpdateTask
@@ -868,12 +1202,32 @@
       Write-Host "WARNING: couldn't create the hourly update task: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 
+    $State.Unfinished = -not ($networkOk -and $githubOk -and $keyOk)
     $names = Get-InstalledName
     Write-Host ''
-    if ($names) {
+    if ($State.Unfinished) {
+      Write-Host "Almost there. What's done stays done. Still to do:" -ForegroundColor Yellow
+      if (-not $networkOk) { Write-Host "  - Step 1, the BacAlt network: sign in with your bacalt.bio Google account. No account? Ask $Admin." }
+      if (-not $githubOk) { Write-Host "  - Step 2, GitHub: $($State.GitHubTodo)" }
+      if (-not $keyOk) { Write-Host "  - Step 3, the team key: ask $Admin for your key, and have it ready to paste." }
+      Write-Host 'Then paste the same command again:'
+      Write-Host "  $InstallLine"
+    } elseif ($names) {
       Write-Host "Done. Installed skills: $names" -ForegroundColor Green
     } else {
       Write-Host "Done. There are no skills yet. They arrive by themselves once they're added." -ForegroundColor Green
+    }
+    if ($State.NetworkAccount -or $State.GitHubLogin -or $State.TeamKey) {
+      Write-Host ''
+      Write-Host 'Your accounts on this PC:'
+      if ($State.NetworkAccount) { Write-Host "  BacAlt network: $($State.NetworkAccount)" }
+      if ($State.GitHubLogin) { Write-Host "  GitHub: $($State.GitHubLogin)" }
+      if ($State.TeamKey) {
+        $name = if ($State.FsName) { $State.FsName } else { 'unknown name' }
+        Write-Host "  Team key: $name, $(Get-KeyEnd)"
+      }
+      Write-Host 'Is one of them wrong? Paste the same command again and change it when setup asks.'
+      Write-Host ''
     }
     if (-not $toolsOk) {
       Write-Host "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair" -ForegroundColor Yellow
@@ -884,6 +1238,7 @@
     if ($scheduled) {
       Write-Host 'This PC checks for new and changed skills and tools every hour.'
     }
+    if ($State.Unfinished) { return }
     # T3 Code reads PATH and the agents' settings only when it starts, and
     # closing its last window quits it on Windows.
     Write-Host 'Close T3 Code, open it again, then start a new thread to use them.'
@@ -914,10 +1269,14 @@
       $gh = Get-Gh
       if (-not $ArchiveDir -and $gh -and (Test-SignedOut $gh)) {
         Write-Note 'Signed out of GitHub, so no updates. Run the install command again to sign in.'
+      } elseif (-not $ArchiveDir -and $gh -and (Get-GhField $gh 'user' '.login') -and -not (Test-CanRead $gh)) {
+        Write-Note "This GitHub account can't open $Repo yet, so no updates. Will try again in an hour."
       } else {
         Write-Note "Couldn't reach GitHub. Will try again in an hour."
       }
       Sync-Link
+      # The team proxy doesn't need GitHub access.
+      Update-TeamProxy
       return
     }
     if ($sha -ne (Get-CurrentSha)) {
@@ -939,7 +1298,7 @@
       Unregister-ScheduledTask -TaskName $OldTaskName -Confirm:$false -ErrorAction SilentlyContinue
     }
     if ((Test-Path -LiteralPath $Snapshot) -and -not (Invoke-Tools 'remove')) {
-      throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask IT."
+      throw "couldn't remove every tool, so $Base stays for another try. The reason is above. Run the uninstall command again, or ask $Admin."
     }
     Disconnect-TeamProxy
     foreach ($target in $Targets) {
@@ -977,5 +1336,5 @@
   }
   # Only exit when running from a file. Under Invoke-Expression, exit would
   # close the user's PowerShell window.
-  if ($PSCommandPath -and $failed) { exit 1 }
+  if ($PSCommandPath -and ($failed -or $State.Unfinished)) { exit 1 }
 } @args

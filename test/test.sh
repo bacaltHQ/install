@@ -19,6 +19,8 @@ export HOME="$TMP/home"
 export BACALT_NO_SCHEDULE=1
 # Only the team proxy tests below run Fair Share, against a fake proxy.
 export BACALT_SKIP_FAIRSHARE=1
+# test/accounts.sh and test/tailscale.sh cover the network step.
+export BACALT_SKIP_NETWORK=1
 export BACALT_INSTALLER_URL="file://$ROOT/install.sh"
 export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
 ARCHIVES="$TMP/archives"
@@ -205,14 +207,17 @@ FAKE
 FS=(env -u BACALT_SKIP_FAIRSHARE FAIRSHARE_URL="http://127.0.0.1:$PORT" BACALT_FAIRSHARE_SCRIPTS="file://$TMP/fairshare/")
 make_archive ffff alpha
 
-"${FS[@]}" bash "$ROOT/install.sh" >"$TMP/fs-nokey.log" 2>&1
-check "setup without a team key says so" grep -q "there's no team key" "$TMP/fs-nokey.log"
+"${FS[@]}" bash "$ROOT/install.sh" >"$TMP/fs-nokey.log" 2>&1 && status=0 || status=$?
+check "setup without a team key says so" grep -qi "there's no team key" "$TMP/fs-nokey.log"
+check "setup without a team key says what's left" grep -q "Step 3, the team key: ask a BacAlt admin" "$TMP/fs-nokey.log"
+check "setup without a team key exits with an error" [ "$status" = 1 ]
 check "setup without a team key still installs the skills" points_to "$HOME/.claude/skills/alpha" "$BASE/tooling/skills/alpha"
 check "setup without a team key doesn't run Fair Share" not_logged "^fairshare"
 
-FAIRSHARE_KEY=sk-team-bad "${FS[@]}" bash "$SELF" setup >"$TMP/fs-bad.log" 2>&1
+FAIRSHARE_KEY=sk-team-bad "${FS[@]}" bash "$SELF" setup >"$TMP/fs-bad.log" 2>&1 && status=0 || status=$?
 check "setup says when the proxy refuses the key" grep -q "didn't accept that team key" "$TMP/fs-bad.log"
-check "setup with a refused key still finishes" grep -q "Done\." "$TMP/fs-bad.log"
+check "setup with a refused key says what's left" grep -q "Step 3, the team key" "$TMP/fs-bad.log"
+check "setup with a refused key exits with an error" [ "$status" = 1 ]
 check "setup with a refused key doesn't run Fair Share" not_logged "^fairshare"
 
 : >"$TOOLS_LOG"

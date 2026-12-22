@@ -29,6 +29,8 @@ $env:BACALT_INSTALLER_URL = ([uri]$Installer).AbsoluteUri
 if (-not $env:CI) { $env:BACALT_NO_SCHEDULE = '1' }
 # Only the team proxy tests below run Fair Share, against a fake proxy.
 $env:BACALT_SKIP_FAIRSHARE = '1'
+# test\accounts.ps1 and test\tailscale.ps1 cover the network step.
+$env:BACALT_SKIP_NETWORK = '1'
 
 $Base = Join-Path $UserHome '.bacalt'
 $Skills = Join-Path $Base 'tooling\skills'
@@ -286,7 +288,8 @@ try {
     # A key saved for this Windows user would stand in for a missing one.
     if (-not [Environment]::GetEnvironmentVariable('FAIRSHARE_KEY', 'User')) {
       $out = Invoke-Piped
-      Check 'setup without a team key says so' { $out -match "there's no team key" }
+      Check 'setup without a team key says so' { $out -match "There's no team key" }
+      Check "setup without a team key says what's left" { $out -match 'Step 3, the team key: ask a BacAlt admin' }
       Check 'setup without a team key still installs the skills' { Test-PointsTo (Join-Path $env:BACALT_HOME '.claude\skills\alpha') (Join-Path $Base 'tooling\skills\alpha') }
       Check "setup without a team key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
     }
@@ -294,7 +297,7 @@ try {
     $env:FAIRSHARE_KEY = 'sk-team-bad'
     $out = Invoke-Piped
     Check 'setup says when the proxy refuses the key' { $out -match "didn't accept that team key" }
-    Check 'setup with a refused key still finishes' { $out -match 'Done\.' }
+    Check "setup with a refused key says what's left" { $out -match 'Step 3, the team key' }
     Check "setup with a refused key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
 
     Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
@@ -381,26 +384,22 @@ try {
   $token = & ([scriptblock]::Create("function Get-Gh { '$fakeGh' }" + "`n" + $tokenFunction.Extent.Text + "`n" + 'Get-GhToken'))
   Check 'the GitHub token leaves out the warning gh writes to stderr' { $token -eq 'ghu_faketoken123' }
 
-  Write-Host '== a GitHub sign-in that expires'
+  Write-Host '== the GitHub sign-in flags'
   # Runs the sign-in functions on their own, with a stand-in for gh and for
   # Start-Process, so no browser opens.
-  $signIn = foreach ($name in 'Test-SignInExpires', 'Confirm-Access', 'Invoke-SignIn') {
+  $signIn = foreach ($name in 'Open-Page', 'Invoke-SignIn') {
     $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true).Extent.Text
   }
   $signInTest = @'
     $State = @{ Output = '' }
     $Logins = New-Object System.Collections.ArrayList
-    function Test-CanRead { $true }
-    function Invoke-Native([string]$Exe, [string[]]$ArgList) {
-      $State.Output = if ($ArgList -contains '--help') { $Flags } elseif ($Logins.Count -eq 0) { '- Expiring token that gh refreshes automatically' } else { '- Token: x' }
-      $true
-    }
+    function Invoke-Native([string]$Exe, [string[]]$ArgList) { $State.Output = $Flags; $true }
     function Start-Process { param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
       if ($ArgumentList) { [void]$Logins.Add($ArgumentList -join ' '); [pscustomobject]@{ ExitCode = 0 } }
     }
-'@ + "`n" + ($signIn -join "`n") + "`n" + 'Confirm-Access gh 6> $null; Confirm-Access gh 6> $null; $Logins'
+'@ + "`n" + ($signIn -join "`n") + "`n" + '$null = Invoke-SignIn gh 6> $null; $Logins'
   $logins = & ([scriptblock]::Create("`$Flags = '--clipboard --no-expiring'`n" + $signInTest))
-  Check 'setup replaces a sign-in that expires, once' { @($logins).Count -eq 1 -and "$logins" -match '--clipboard --no-expiring$' }
+  Check 'a new gh copies the code and gets a sign-in that lasts' { "$logins" -match '--clipboard --no-expiring$' }
   $logins = & ([scriptblock]::Create("`$Flags = ''`n" + $signInTest))
   Check "an older gh gets no flags it doesn't know" { "$logins" -eq 'auth login --hostname github.com --git-protocol https --web' }
 
@@ -470,7 +469,7 @@ try {
     Check 'uninstall removes the real install' { Test-Gone $Base }
   }
 } finally {
-  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE -ErrorAction SilentlyContinue
+  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE, Env:BACALT_SKIP_NETWORK -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 
