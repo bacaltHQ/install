@@ -448,6 +448,7 @@
     if (-not (Confirm-Gh)) { return $false }
     $gh = Get-Gh
     $fresh = $false
+    $waited = $false
     while ($true) {
       $State.GitHubLogin = Get-GhField $gh 'user' '.login'
       if (Test-CanRead $gh) {
@@ -460,12 +461,13 @@
           Write-Host "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry." -ForegroundColor Yellow
           return $true
         }
+        if ($waited) { return $true }
         if ((Read-Answer 'Press Enter to keep this account, or type new to use another one') -ne 'new') { return $true }
         if (Switch-GitHub $gh) { $fresh = $true }
       } elseif ($State.GitHubLogin) {
         $result = Wait-ForAccess $gh
         if ($result -eq 'later') { return $false }
-        if ($result -eq 'ready' -or (Switch-GitHub $gh)) { $fresh = $true }
+        if ($result -eq 'ready') { $waited = $true } elseif (Switch-GitHub $gh) { $fresh = $true }
       } elseif (-not (Test-SignedOut $gh)) {
         Write-Host "Couldn't reach GitHub. Check your internet connection."
         if (-not (Confirm-Retry)) { return $false }

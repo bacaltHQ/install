@@ -117,7 +117,7 @@ else if (what === "user/memberships/orgs/bacaltHQ") {
   if (state === "pending") fs.writeFileSync(path.join(dir, login), "yes");
   answer(state);
 } else if (what === "repos/bacaltHQ/tooling") process.exit(state === "yes" ? 0 : 1);
-else if (what === "repos/bacaltHQ/tooling/commits/main") answer("0123456789");
+else if (what === "repos/bacaltHQ/tooling/commits/main") answer(state === "yes" ? "0123456789" : "");
 else process.exit(1);
 '@
 
@@ -238,8 +238,11 @@ switch ($Scenario) {
   'Invited' {
     $env:FAIRSHARE_KEY = 'sk-team-good'
     Set-File (Join-Path $Gh 'me') 'pending'
+    Set-File (Join-Path $Gh 'expiring') 'yes'
+    Set-File (Join-Path $Gh 'next') 'me'
     Invoke-Setup @('', '', '')
     Check 'setup goes on once the invitation is accepted' { $script:Status -eq 0 -and $script:Left -eq 0 }
+    Check 'it replaces a sign-in that expires' { -not (Test-Path -LiteralPath (Join-Path $Gh 'expiring')) }
     Check 'it says to accept the invitation' { Said 'https://github.com/orgs/bacaltHQ/invitation and click Join' }
   }
   'WrongGitHub' {

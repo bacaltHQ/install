@@ -428,7 +428,7 @@ wait_for_access() {
 # Signs this machine in to GitHub with an account that can read the tooling repo.
 # Returns 1 when that has to wait.
 step_github() {
-  local fresh="" status
+  local fresh="" waited="" status
   ensure_gh || return 1
   while :; do
     GITHUB_LOGIN="$(gh_field user .login)"
@@ -441,6 +441,7 @@ step_github() {
         say "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry."
         return 0
       fi
+      [ -z "$waited" ] || return 0
       ask "Press Return to keep this account, or type new to use another one:" || return 0
       [ "$ANSWER" = new ] || return 0
       if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi
@@ -448,7 +449,7 @@ step_github() {
       status=0
       wait_for_access || status=$?
       case "$status" in
-        0) fresh=1 ;;
+        0) waited=1 ;;
         2) if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi ;;
         *) return 1 ;;
       esac

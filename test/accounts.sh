@@ -58,8 +58,8 @@ case "$1 $2" in
     [ -n "$state" ] && echo "$state" || { echo '{"message":"Not Found"}'; exit 1; }
     ;;
   "api repos/bacaltHQ/tooling") [ "$state" = yes ] ;;
-  "api repos/bacaltHQ/tooling/commits/main") echo 0123456789 ;;
-  "api repos/bacaltHQ/tooling/tarball/"*) cat "__TMP__/snapshot.tar.gz" ;;
+  "api repos/bacaltHQ/tooling/commits/main") [ "$state" = yes ] && echo 0123456789 ;;
+  "api repos/bacaltHQ/tooling/tarball/"*) [ "$state" = yes ] && cat "__TMP__/snapshot.tar.gz" ;;
   *) exit 1 ;;
 esac
 EOF
@@ -203,11 +203,14 @@ invited() {
   new_home invited
   save_key sk-team-good
   echo pending >"$HOME/gh/me"
+  touch "$HOME/gh/expiring"
+  echo me >"$HOME/gh/next"
   run_setup <<EOF
 $KEEP_NETWORK
 If that's you, press Return => 
 EOF
   check "invited: setup goes on once the invitation is accepted" [ "$STATUS" = 0 ]
+  check "invited: it replaces a sign-in that expires" [ ! -f "$HOME/gh/expiring" ]
   check "invited: it says to accept the invitation" said "https://github.com/orgs/bacaltHQ/invitation and click Join"
 }
 
