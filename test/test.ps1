@@ -447,13 +447,18 @@ try {
     $Base = Join-Path $env:BACALT_HOME '.bacalt'
     New-Archive 'dddd' @('delta') '99.0.0'
     $env:BACALT_IGNORE_SYSTEM_NODE = '1'
+    $env:BACALT_IGNORE_SYSTEM_GIT = '1'
     $out = Invoke-Piped
-    Remove-Item Env:BACALT_IGNORE_SYSTEM_NODE
+    Remove-Item Env:BACALT_IGNORE_SYSTEM_NODE, Env:BACALT_IGNORE_SYSTEM_GIT
     $node = Join-Path $Base 'runtime\node\node.exe'
     Check "setup downloads Node.js $NodePin" { (Test-Path -LiteralPath $node) -and ((& $node --version) -eq "v$NodePin") }
     Check 'the tools run on the downloaded Node.js' { Test-ToolsLogged "version=v$NodePin" }
+    $gitCmd = Join-Path $Base 'runtime\git\cmd'
+    Check 'setup downloads Git' { (& (Join-Path $gitCmd 'git.exe') --version) -like 'git version *.windows.*' }
+    Check 'Git goes last on the user PATH' { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';')[-1] -eq $gitCmd }
     $null = Invoke-Saved 'uninstall'
-    Check 'uninstall removes the downloaded Node.js' { Test-Gone $Base }
+    Check 'uninstall removes the downloaded Node.js and Git' { Test-Gone $Base }
+    Check 'uninstall takes Git off the user PATH' { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -notcontains $gitCmd }
 
     $repo = if ($env:BACALT_REPO) { $env:BACALT_REPO } else { 'bacaltHQ/tooling' }
     Write-Host "== real download of the GitHub CLI and $repo"
@@ -474,7 +479,7 @@ try {
     Check 'uninstall removes the real install' { Test-Gone $Base }
   }
 } finally {
-  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE, Env:BACALT_SKIP_NETWORK -ErrorAction SilentlyContinue
+  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:BACALT_IGNORE_SYSTEM_GIT, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE, Env:BACALT_SKIP_NETWORK -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 
