@@ -1,7 +1,8 @@
 # Connects a Windows PC to the BacAlt network, the private Tailscale network
 # (tailnet) run by BacAlt's own login server.
 #
-# To set up, paste this into PowerShell:
+# install.ps1 runs this as its first step, so most people never run it by hand.
+# To run only this step, paste this into PowerShell:
 #
 #   [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; irm https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.ps1 | iex
 #
@@ -14,12 +15,18 @@
 #   setup [URL]  Point Tailscale at the login server, start Tailscale and sign
 #                in. URL defaults to $env:BACALT_LOGIN_SERVER, then https://hs.bacalt.ai.
 #   reset        Remove the login server setting. Signed-in accounts stay.
+#   connected    Succeed and print the signed-in account when this PC is on the
+#                BacAlt network. Fail otherwise. It changes nothing.
 #
 # It sets Tailscale's LoginURL system policy in
 # HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Tailscale, the same value as
 # tailscale-windows-setup\Setup-Tailscale-Server.reg. Windows asks once for
 # permission to change it. The Tailscale app's own "Log in" button then uses
-# the BacAlt server too. Running it again is safe.
+# the BacAlt server too. Running it again is safe. It then shows the signed-in
+# account, and the person can keep it or sign in with another one.
+#
+# install.ps1 sets BACALT_FROM_INSTALLER, which drops the step numbers here, and
+# BACALT_ADMIN_CONTACT, who to ask for help.
 #
 # This script runs two ways: piped into Invoke-Expression, where it has no file
 # and must never call exit, and as a file.
@@ -40,11 +47,18 @@
   $Gui = Join-Path $TailscaleDir 'tailscale-ipn.exe'
   $PolicyKey = 'SOFTWARE\Policies\Tailscale'
   $NoOpen = [bool]$env:BACALT_NO_OPEN
+  $EmailDomain = if ($env:BACALT_EMAIL_DOMAIN) { $env:BACALT_EMAIL_DOMAIN } else { 'bacalt.bio' }
+  $Admin = if ($env:BACALT_ADMIN_CONTACT) { $env:BACALT_ADMIN_CONTACT } else { 'a BacAlt admin' }
+  $Nested = [bool]$env:BACALT_FROM_INSTALLER
 
   $State = @{ Step = 0; Steps = 4; Opened = $false }
   $ProgressPreference = 'SilentlyContinue'
 
   function Write-Step([string]$Message) {
+    if ($Nested) {
+      Write-Host "  $Message" -ForegroundColor Cyan
+      return
+    }
     $State.Step++
     Write-Host ''
     Write-Host ('[{0}/{1}] {2}' -f $State.Step, $State.Steps, $Message) -ForegroundColor Cyan
@@ -52,6 +66,34 @@
 
   function Write-Info([string]$Message) {
     Write-Host ('      ' + $Message)
+  }
+
+  # True when a person can answer a question. test\accounts.ps1 puts the
+  # answers in the file BACALT_TEST_ANSWERS, because it has no console.
+  function Test-CanAsk {
+    if ($env:BACALT_TEST_ANSWERS) { return $true }
+    return (-not [Console]::IsInputRedirected -and -not [Console]::IsOutputRedirected)
+  }
+
+  # Takes the next line from the test's answers.
+  function Get-TestAnswer {
+    $lines = @(Get-Content -LiteralPath $env:BACALT_TEST_ANSWERS)
+    if ($lines.Count -eq 0) { throw 'the test ran out of answers' }
+    Set-Content -LiteralPath $env:BACALT_TEST_ANSWERS -Value @($lines | Select-Object -Skip 1)
+    return $lines[0]
+  }
+
+  # Shows a question and returns the answer in lower case, or $null when nobody
+  # can answer.
+  function Read-Answer([string]$Question) {
+    if (-not (Test-CanAsk)) { return $null }
+    if ($env:BACALT_TEST_ANSWERS) {
+      Write-Host $Question
+      $answer = Get-TestAnswer
+    } else {
+      $answer = Read-Host $Question
+    }
+    return (([string]$answer) -replace '[\s"]', '').ToLowerInvariant()
   }
 
   function Open-Url([string]$Url) {
@@ -89,6 +131,19 @@
   function Test-ConnectedHere {
     $status = Get-TailscaleStatus
     return ($status -and $status.BackendState -eq 'Running' -and (Get-ControlUrl) -eq $Server)
+  }
+
+  # The account this PC is signed in with, usually an email address.
+  function Get-Account {
+    $status = Get-TailscaleStatus
+    if (-not $status -or -not $status.User -or -not $status.Self) { return '' }
+    return [string]$status.User."$($status.Self.UserID)".LoginName
+  }
+
+  # True for an email address outside BacAlt. A name without @ belongs to a
+  # shared machine that an admin added, so it passes.
+  function Test-WrongAccount([string]$Account) {
+    return ($Account.Contains('@') -and -not $Account.EndsWith("@$EmailDomain", [StringComparison]::OrdinalIgnoreCase))
   }
 
   # Reads LoginURL from the 64-bit registry, also from 32-bit PowerShell.
@@ -148,22 +203,18 @@
     return $true
   }
 
-  function Invoke-SignIn {
-    $status = Get-TailscaleStatus
-    $current = Get-ControlUrl
-    if ($status.BackendState -eq 'Running' -and $current -eq $Server) {
-      Write-Info "Already signed in to $Server. Nothing to do."
-      return
-    }
-    if ($status.BackendState -eq 'Running' -and $current) {
-      Write-Info "Tailscale is signed in to another network ($current)."
-      Write-Info 'The BacAlt network is added as a second account. You can switch'
-      Write-Info 'between them from the Tailscale menu.'
-    }
-    Write-Info 'Your browser opens a sign-in page. Sign in with your bacalt.bio'
-    Write-Info "Google account. This window waits until you're done."
+  # Runs `tailscale login`, shows its output and opens the sign-in link. Returns
+  # $true when it succeeds.
+  function Invoke-Login {
+    Write-Info "Your browser opens a sign-in page. Pick your $EmailDomain Google account,"
+    Write-Info 'not a personal Gmail one.'
+    Write-Info "  - If the page says you can't sign in, you picked the wrong account. Copy"
+    Write-Info '    the link below into a private browser window and pick the right one.'
+    Write-Info "  - If you don't have a $EmailDomain account, ask $Admin for one."
+    Write-Info "This window waits until you're done."
     Write-Host ''
 
+    $State.Opened = $false
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
@@ -181,16 +232,52 @@
           Open-Url $Matches[1]
         }
       }
-      $code = $LASTEXITCODE
+      return ($LASTEXITCODE -eq 0)
     } finally {
       $ErrorActionPreference = $previous
     }
-    if ($code -ne 0) { throw "signing in didn't finish. Run the command again to retry." }
-    if (-not (Test-ConnectedHere)) { throw "Tailscale still isn't connected to $Server. Run the command again, or ask IT." }
+  }
+
+  # Someone already signed in can keep that account. A failed sign-in or a wrong
+  # account gets another try while a person is there to answer.
+  function Invoke-SignIn {
+    $status = Get-TailscaleStatus
+    $current = Get-ControlUrl
+    if ($status.BackendState -eq 'Running' -and $current -eq $Server) {
+      $account = Get-Account
+      if (Test-WrongAccount $account) {
+        Write-Info "You're signed in as $account, which isn't a $EmailDomain account."
+        Write-Info "Sign in again with your $EmailDomain one."
+      } else {
+        $as = if ($account) { " as $account" } else { '' }
+        Write-Info "Already signed in to $Server$as."
+        if ((Read-Answer '      Press Enter to keep this account, or type new to use another one') -ne 'new') { return }
+      }
+    } elseif ($status.BackendState -eq 'Running' -and $current) {
+      Write-Info "Tailscale is signed in to another network ($current)."
+      Write-Info 'The BacAlt network is added as a second account. You can switch'
+      Write-Info 'between them from the Tailscale menu.'
+    }
+    while ($true) {
+      if (-not (Invoke-Login)) {
+        $problem = "signing in didn't finish."
+      } elseif (-not (Test-ConnectedHere)) {
+        $problem = "Tailscale still isn't connected to $Server."
+      } else {
+        $account = Get-Account
+        if (-not (Test-WrongAccount $account)) { return }
+        $problem = "you signed in as $account, which isn't a $EmailDomain account."
+      }
+      Write-Host ''
+      Write-Info "That didn't work: $problem"
+      $answer = Read-Answer '      Press Enter to try again with a new link, or type later to stop here'
+      if ($null -eq $answer) { throw "$problem Run the command again to retry." }
+      if ($answer -eq 'later') { throw "$problem Run the command again when you're ready." }
+    }
   }
 
   function Invoke-Setup {
-    Write-Host "Connecting this PC to the BacAlt network ($Server)..."
+    if (-not $Nested) { Write-Host "Connecting this PC to the BacAlt network ($Server)..." }
 
     Write-Step 'Checking for the Tailscale app'
     if (-not (Test-Path -LiteralPath $Cli)) {
@@ -219,7 +306,7 @@
       Write-Info 'Already set.'
     } else {
       Invoke-RegAsAdmin @('add', "HKLM\$PolicyKey", '/v', 'LoginURL', '/t', 'REG_SZ', '/d', $Server, '/f', '/reg:64')
-      if ((Get-LoginPolicy) -ne $Server) { throw "the login server setting didn't stick. Run the command again and click Yes, or ask IT." }
+      if ((Get-LoginPolicy) -ne $Server) { throw "the login server setting didn't stick. Run the command again and click Yes, or ask $Admin." }
     }
     Write-Info "Tailscale now signs in at $Server."
 
@@ -238,19 +325,25 @@
     $status = Get-TailscaleStatus
     $name = [string]$status.Self.HostName
     $ip = (Invoke-Tailscale @('ip', '-4')) -split "`n" | Select-Object -First 1
-    Write-Host ''
-    if ($name -and $ip) {
-      Write-Host "Done. This PC is on the BacAlt network as $name ($ip)." -ForegroundColor Green
-    } else {
-      Write-Host 'Done. This PC is on the BacAlt network.' -ForegroundColor Green
+    $start = '  '
+    if (-not $Nested) {
+      Write-Host ''
+      $start = 'Done. '
     }
+    if ($name -and $ip) {
+      Write-Host "${start}This PC is on the BacAlt network as $name ($ip)." -ForegroundColor Green
+    } else {
+      Write-Host "${start}This PC is on the BacAlt network." -ForegroundColor Green
+    }
+    $account = Get-Account
+    if ($account) { Write-Host "$(if ($Nested) { '  ' })Signed in as $account." }
   }
 
   function Invoke-Reset {
     Write-Host 'Removing the BacAlt login server setting from Tailscale...'
     if (Get-LoginPolicy) {
       Invoke-RegAsAdmin @('delete', "HKLM\$PolicyKey", '/v', 'LoginURL', '/f', '/reg:64')
-      if (Get-LoginPolicy) { throw "couldn't remove the setting. Run the command again and click Yes, or ask IT." }
+      if (Get-LoginPolicy) { throw "couldn't remove the setting. Run the command again and click Yes, or ask $Admin." }
     }
     Write-Host ''
     Write-Host 'Done. Tailscale signs in at its own server again.' -ForegroundColor Green
@@ -263,12 +356,14 @@
     switch ($Mode) {
       'setup' { Invoke-Setup }
       'reset' { Invoke-Reset }
-      default { throw "unknown command '$Mode'. Use setup or reset." }
+      'connected' { if (Test-ConnectedHere) { Get-Account } else { $failed = $true } }
+      default { throw "unknown command '$Mode'. Use setup, reset or connected." }
     }
   } catch {
     $failed = $true
     Write-Host ''
-    Write-Host "Setup stopped: $($_.Exception.Message)" -ForegroundColor Red
+    $label = if ($Nested) { 'Not connected yet' } else { 'Setup stopped' }
+    Write-Host "${label}: $($_.Exception.Message)" -ForegroundColor Red
   }
   # Only exit when running from a file. Under Invoke-Expression, exit would
   # close the user's PowerShell window.

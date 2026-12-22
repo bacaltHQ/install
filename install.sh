@@ -1,10 +1,18 @@
 #!/bin/bash
-# Installs the BacAlt skills and tools on a Mac or a Linux machine and keeps
-# them up to date.
+# Sets up a Mac or a Linux machine for BacAlt, and keeps the skills and tools up
+# to date.
 #
-# To install, repair or sign in again, paste this into a terminal:
+# To install, repair, or change an account or the team key, paste this into a
+# terminal:
 #
 #   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
+#
+# Setup has four steps: the BacAlt network (tailscale.sh), GitHub, the team key,
+# and the install. Every run goes through all four. A step that's already done
+# shows which account it uses, and the person can keep or change it. A step that
+# waits for an admin says who to ask and what to send. The person can leave it
+# for later, and the steps that don't need it still run. Setup keeps no record of
+# its progress: each step checks the real state, so a rerun can start anywhere.
 #
 # After that, ~/.bacalt/install.sh takes one of these commands:
 #
@@ -29,18 +37,25 @@
 # with the person's team key. Then the snapshot's scripts/tools/main.mjs
 # installs and checks the tools listed in its tools/tools.json. An hourly job
 # runs update: a launchd agent on a Mac, and a systemd user timer, or a crontab
-# line, on Linux. No step needs admin rights or git.
+# line, on Linux. No step needs git. Only Tailscale needs admin rights.
 #
 # test/test.sh sets BACALT_ARCHIVE_DIR, BACALT_INSTALLER_URL, BACALT_REPO,
 # BACALT_NO_SCHEDULE, BACALT_GH_DOWNLOAD, BACALT_IGNORE_SYSTEM_NODE,
 # FAIRSHARE_URL, FAIRSHARE_KEY and BACALT_FAIRSHARE_SCRIPTS, which serves
 # setup.sh from somewhere else. BACALT_SKIP_TOOLS=1 installs the skills
-# without the tools, and BACALT_SKIP_FAIRSHARE=1 without the team proxy.
+# without the tools, BACALT_SKIP_FAIRSHARE=1 without the team proxy, and
+# BACALT_SKIP_NETWORK=1 leaves the BacAlt network alone. test/accounts.sh answers
+# setup's questions through a pseudo-terminal, and sets BACALT_POLL_SECONDS and
+# BACALT_NO_OPEN, which keeps the browser closed.
 
 set -euo pipefail
 
 INSTALLER_URL="${BACALT_INSTALLER_URL:-https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh}"
+INSTALL_LINE="curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash"
 REPO="${BACALT_REPO:-bacaltHQ/tooling}"
+ORG="bacaltHQ"
+# Who people ask for access. This repo is public, so think before naming someone.
+ADMIN="${BACALT_ADMIN_CONTACT:-a BacAlt admin}"
 ARCHIVE_DIR="${BACALT_ARCHIVE_DIR:-}"
 BRANCH="main"
 GH_FALLBACK_VERSION="2.108.0"
@@ -101,6 +116,116 @@ die() {
   exit 1
 }
 
+# ---- Questions ----
+# Questions go to /dev/tty, because stdin is this script when curl pipes it into
+# bash. Without a person at a terminal, as in the hourly job, in tests or when an
+# agent runs setup, every question fails and the caller carries on without one.
+
+can_ask() {
+  [ -t 1 ] && { : </dev/tty; } 2>/dev/null
+}
+
+# Shows the question $1 and reads one line into ANSWER, in lower case. Returns 1
+# when nobody can answer.
+ask() {
+  ANSWER=""
+  can_ask || return 1
+  printf '%s ' "$1" >/dev/tty
+  IFS= read -r ANSWER </dev/tty || { printf '\n' >/dev/tty; return 1; }
+  ANSWER="$(printf '%s' "$ANSWER" | tr -d '[:space:]"' | tr '[:upper:]' '[:lower:]')"
+}
+
+# Waits up to $1 seconds for a line, and reads it into ANSWER like ask. ANSWER is
+# "timeout" when nothing came. Returns 1 when nobody can answer.
+ask_for_seconds() {
+  local started="$SECONDS"
+  ANSWER=""
+  can_ask || return 1
+  if IFS= read -r -t "$1" ANSWER </dev/tty; then
+    ANSWER="$(printf '%s' "$ANSWER" | tr -d '[:space:]"' | tr '[:upper:]' '[:lower:]')"
+  elif [ $((SECONDS - started)) -lt $(($1 - 1)) ]; then
+    # Bash 3.2 returns the same status for a timeout and a closed terminal.
+    return 1
+  else
+    ANSWER="timeout"
+  fi
+}
+
+# Like ask, without showing what's typed. It also takes the rest of a pasted
+# message, so its other lines don't answer the next question.
+ask_hidden() {
+  local more
+  ANSWER=""
+  can_ask || return 1
+  printf '%s ' "$1" >/dev/tty
+  trap 'stty echo </dev/tty 2>/dev/null; printf "\n" >/dev/tty; exit 130' INT TERM
+  stty -echo </dev/tty 2>/dev/null || true
+  IFS= read -r ANSWER </dev/tty || true
+  while IFS= read -r -t 1 more </dev/tty; do ANSWER="$ANSWER $more"; done
+  stty echo </dev/tty 2>/dev/null || true
+  trap - INT TERM
+  printf '\n' >/dev/tty
+}
+
+# Offers another try after a problem. Returns 1 to go on without this step.
+try_again() {
+  ask "Press Return to try again, or type later to leave this step for another time:" || return 1
+  [ "$ANSWER" != later ]
+}
+
+step() {
+  say ""
+  say "Step $1 of 4: $2"
+}
+
+# ---- Step 1: the BacAlt network ----
+
+NETWORK_ACCOUNT=""
+
+proxy_answers() {
+  curl -fsS -m 10 -o /dev/null "$PROXY/v0/resource/plugins/fairshare/usage" 2>/dev/null
+}
+
+# The proxy can take a few seconds to answer after a computer joins the network.
+wait_for_proxy() {
+  local tries=0
+  until proxy_answers; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 5 ] || return 1
+    sleep 2
+  done
+}
+
+# Joins the BacAlt network with tailscale.sh, which sits next to this script.
+# Returns 1 when that has to wait.
+step_network() {
+  local script="$BASE/.tailscale.$$.sh"
+  while ! curl -fsSL -o "$script" "${INSTALLER_URL%/*}/tailscale.sh" 2>/dev/null; do
+    say "Couldn't download the network setup. Check your internet connection."
+    try_again || { rm -f "$script"; return 1; }
+  done
+  # Leave Tailscale alone on a computer that reaches the proxy some other way.
+  if ! bash "$script" connected >/dev/null 2>&1 </dev/null && proxy_answers; then
+    say "This computer already reaches the BacAlt team proxy, so there's nothing to do."
+    rm -f "$script"
+    return 0
+  fi
+  while :; do
+    if BACALT_FROM_INSTALLER=1 BACALT_ADMIN_CONTACT="$ADMIN" bash "$script" setup </dev/null; then
+      if wait_for_proxy; then
+        NETWORK_ACCOUNT="$(bash "$script" connected 2>/dev/null </dev/null || true)"
+        rm -f "$script"
+        return 0
+      fi
+      say "This computer is on the BacAlt network, but the team proxy at $PROXY doesn't answer."
+      say "If Tailscale's menu shows another account as the active one, pick your BacAlt account there. If not, tell $ADMIN that the team proxy doesn't answer."
+    fi
+    try_again || { rm -f "$script"; return 1; }
+  done
+}
+
+# ---- Step 2: GitHub ----
+
 # Downloads the GitHub CLI into ~/.bacalt/bin.
 install_gh() {
   local os arch ext version tmp found
@@ -143,10 +268,23 @@ install_gh() {
   rm -rf "$tmp"
 }
 
+GITHUB_LOGIN=""
+
 ensure_gh() {
   if [ -n "${BACALT_GH_DOWNLOAD:-}" ] || ! command -v gh >/dev/null 2>&1; then
-    install_gh || die "couldn't download the GitHub CLI. Check your internet connection and run the command again."
+    until install_gh; do
+      say "Couldn't download the GitHub CLI. Check your internet connection."
+      try_again || return 1
+    done
   fi
+}
+
+# Prints one field of a GitHub API answer, or nothing when the call fails. gh
+# prints GitHub's error message on stdout, which must not pass for the field.
+gh_field() {
+  local value
+  value="$(gh api "$1" --jq "$2" 2>/dev/null)" || return 0
+  printf '%s' "$value"
 }
 
 can_read() {
@@ -170,37 +308,132 @@ sign_in() {
   else
     say "  2. Type the code shown below there."
   fi
-  say "  3. Click Continue, then Authorize GitHub CLI."
+  say "  3. Check that the page shows your own GitHub account, the one you use for BacAlt."
+  say "  4. Click Continue, then Authorize GitHub CLI."
+  say "No GitHub account yet? Create one at https://github.com/signup first."
   say "This window waits here until you're done."
   say ""
-  if [ "$OS" = "mac" ]; then
-    open "https://github.com/login/device" >/dev/null 2>&1 || true
-  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
-    xdg-open "https://github.com/login/device" >/dev/null 2>&1 || true
-  fi
+  open_page "https://github.com/login/device"
   # No terminal input, so gh prints the code and waits instead of asking questions.
   gh auth login --hostname github.com --git-protocol https --web ${flags[@]+"${flags[@]}"} </dev/null
 }
 
-# Makes sure this machine's GitHub sign-in can read the tooling repo.
-ensure_access() {
-  if can_read; then
-    return 0
-  fi
-  if ! gh auth status --hostname github.com >/dev/null 2>&1; then
-    sign_in || die "the GitHub sign-in didn't finish. Run the command again to retry."
-    if can_read; then
-      return 0
-    fi
-  fi
-  local login
-  login="$(gh api user --jq .login 2>/dev/null || true)"
-  die "the GitHub account ${login:-you signed in with} can't open $REPO yet.
-  - If a bacaltHQ admin invited you, accept the invitation at https://github.com/orgs/bacaltHQ/invitation, then run the command again.
-  - If not, send your GitHub username (${login:-shown on github.com}) to a bacaltHQ admin and ask for access.
-  - To sign in with a different account, run this, then the command again:
-      \"$(command -v gh)\" auth logout --hostname github.com"
+# Prints "active" for a member of the BacAlt organization on GitHub, "pending"
+# for someone who hasn't accepted the invitation, and nothing for anyone else.
+membership() {
+  gh_field "user/memberships/orgs/$ORG" .state
 }
+
+github_answers() {
+  curl -sS -m 10 -o /dev/null https://api.github.com 2>/dev/null
+}
+
+open_page() {
+  [ -z "${BACALT_NO_OPEN:-}" ] || return 0
+  if [ "$OS" = "mac" ]; then
+    open "$1" >/dev/null 2>&1 || true
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null 2>&1; then
+    xdg-open "$1" >/dev/null 2>&1 || true
+  fi
+}
+
+# Signs in with another GitHub account. gh keeps the old one, but stops using it.
+switch_github() {
+  say ""
+  say "Your browser may still be signed in to GitHub as ${GITHUB_LOGIN:-the other account}. It opens GitHub's sign-out page now."
+  say "Sign out there, then sign in with the right account: https://github.com/logout"
+  open_page "https://github.com/logout"
+  ask "When your browser shows the right account, press Return:" || return 1
+  sign_in
+}
+
+# Says what the account $GITHUB_LOGIN is waiting for, given its membership $1.
+explain_access() {
+  say ""
+  say "You're signed in to GitHub as $GITHUB_LOGIN, but that account can't open the BacAlt files yet."
+  case "$1" in
+    pending)
+      say "You've been invited, and the invitation is waiting for you:"
+      say "  Open https://github.com/orgs/$ORG/invitation and click Join."
+      ;;
+    active)
+      say "You're a member of $ORG, but not of its staff team. Send this to $ADMIN:"
+      say "  \"Please add my GitHub account to the staff team in $ORG. My username is $GITHUB_LOGIN.\""
+      ;;
+    *)
+      say "Send this to $ADMIN:"
+      say "  \"Please invite me to $ORG on GitHub. My username is $GITHUB_LOGIN.\""
+      say "GitHub then emails you an invitation. Open it and click Join."
+      ;;
+  esac
+}
+
+# Waits until the signed-in account can read the tooling repo, and says so again
+# when what it waits for changes. Returns 1 to go on without GitHub, and 2 to
+# sign in with another account.
+wait_for_access() {
+  local state shown="unset" seconds="${BACALT_POLL_SECONDS:-15}"
+  while :; do
+    state="$(membership)"
+    if [ "$state" != "$shown" ]; then
+      explain_access "$state"
+      shown="$state"
+      can_ask || return 1
+      [ "$state" != pending ] || open_page "https://github.com/orgs/$ORG/invitation"
+      say ""
+      say "This window checks every $seconds seconds and goes on by itself once you have access."
+      say "  - Wrong GitHub account? Type new and press Return."
+      say "  - Don't want to wait? Type later and press Return. Setup does the other steps now."
+    fi
+    ask_for_seconds "$seconds" || return 1
+    case "$ANSWER" in
+      new) return 2 ;;
+      later) return 1 ;;
+    esac
+    ! can_read || return 0
+  done
+}
+
+# Signs this machine in to GitHub with an account that can read the tooling repo.
+# Returns 1 when that has to wait.
+step_github() {
+  local fresh="" status
+  ensure_gh || return 1
+  while :; do
+    GITHUB_LOGIN="$(gh_field user .login)"
+    if can_read; then
+      say "Signed in to GitHub${GITHUB_LOGIN:+ as $GITHUB_LOGIN}. This account can open the BacAlt files."
+      [ -z "$fresh" ] || return 0
+      ask "Press Return to keep this account, or type new to use another one:" || return 0
+      [ "$ANSWER" = new ] || return 0
+      if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi
+    elif [ -n "$GITHUB_LOGIN" ]; then
+      status=0
+      wait_for_access || status=$?
+      case "$status" in
+        0) fresh=1 ;;
+        2) if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi ;;
+        *) return 1 ;;
+      esac
+    elif ! github_answers; then
+      say "Couldn't reach GitHub. Check your internet connection."
+      try_again || return 1
+    elif sign_in; then
+      # A sign-in that gh can't use afterwards would otherwise loop forever.
+      if [ -z "$(gh_field user .login)" ]; then
+        say "GitHub signed you in, but the sign-in doesn't work. Tell $ADMIN."
+        try_again || return 1
+      fi
+      fresh=1
+    else
+      say ""
+      say "The GitHub sign-in didn't finish. A code works for 15 minutes, and a new try gives you a new one."
+      try_again || return 1
+    fi
+  done
+}
+
+# ---- The skills and the update job ----
 
 remote_sha() {
   if [ -n "$ARCHIVE_DIR" ]; then
@@ -558,26 +791,83 @@ trim_log() {
 TEAM_KEY=""
 FS_RAN=""
 FS_URL="$PROXY"
+FS_NAME=""
 FS_AGY_MODEL=""
 FS_AGY_MODELS=""
 
-# Sets TEAM_KEY: FAIRSHARE_KEY, the saved key, or with "ask", one the person
-# pastes. It asks only when a person watches the output, never in the hourly
-# job or in tests.
+# Sets TEAM_KEY to FAIRSHARE_KEY or the saved key.
 team_key() {
   TEAM_KEY="${FAIRSHARE_KEY:-}"
   if [ -z "$TEAM_KEY" ] && [ -f "$FS_DIR/key" ]; then
     TEAM_KEY="$(cat "$FS_DIR/key")"
   fi
-  if [ -z "$TEAM_KEY" ] && [ "${1:-}" = "ask" ] && [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
-    printf 'Paste your team key from a BacAlt admin and press Return. It stays hidden.\n' >/dev/tty
-    printf 'To skip this for now, press Return alone: ' >/dev/tty
-    stty -echo </dev/tty 2>/dev/null || true
-    IFS= read -r TEAM_KEY </dev/tty || true
-    stty echo </dev/tty 2>/dev/null || true
-    printf '\n' >/dev/tty
+  TEAM_KEY="$(clean_key "$TEAM_KEY")"
+}
+
+# Prints the team key in the pasted text $1, which may be a whole message. Keys
+# from the team proxy's page start with sk-team-.
+clean_key() {
+  local key
+  key="$(printf '%s' "$1" | grep -oE 'sk-team-[A-Za-z0-9._-]+' | head -n 1 || true)"
+  key="${key%.}"
+  [ -n "$key" ] || key="$(printf '%s' "$1" | tr -d "[:space:]\"'")"
+  printf '%s' "$key"
+}
+
+# The end of the team key, to tell keys apart without showing one.
+key_end() {
+  if [ "${#TEAM_KEY}" -ge 12 ]; then
+    printf 'ends in %s' "${TEAM_KEY: -4}"
+  else
+    printf 'is %s characters long' "${#TEAM_KEY}"
   fi
-  TEAM_KEY="$(printf '%s' "$TEAM_KEY" | tr -d '[:space:]')"
+}
+
+# Checks the team key with the proxy, and asks for one while a person is there
+# to answer. It shows whose key it is and asks every time, so a rerun can always
+# replace a key. Leaves a working key in TEAM_KEY, or returns 1 without one.
+step_team_key() {
+  local working="" status
+  team_key
+  while :; do
+    if [ -z "$TEAM_KEY" ]; then
+      say "Your team key connects Claude Code, Codex and Antigravity to BacAlt's shared subscriptions."
+      say "It starts with sk-team-. No key yet? Ask $ADMIN: \"Please create a team key for me.\""
+      ask_hidden "Paste your team key and press Return. It stays hidden. To do this later, press Return alone:" || {
+        say "There's no team key on this computer yet."
+        return 1
+      }
+      TEAM_KEY="$(clean_key "$ANSWER")"
+      [ -n "$TEAM_KEY" ] || return 1
+    fi
+
+    status=0
+    case "$TEAM_KEY" in
+      *[!A-Za-z0-9._-]*) status=3 ;;
+      *) fs_settings || status=$? ;;
+    esac
+    case "$status" in
+      0)
+        working="$TEAM_KEY"
+        say "This team key works. It belongs to ${FS_NAME:-someone at BacAlt} and $(key_end)."
+        ask_hidden "If that's you, press Return. If not, paste your own team key and press Return:" || return 0
+        TEAM_KEY="$(clean_key "$ANSWER")"
+        [ -n "$TEAM_KEY" ] || { TEAM_KEY="$working"; return 0; }
+        continue
+        ;;
+      1)
+        say "Couldn't reach the BacAlt team proxy at $PROXY to check your team key."
+        try_again || { TEAM_KEY=""; return 1; }
+        continue
+        ;;
+      2) say "The BacAlt team proxy didn't accept that team key. It $(key_end). Copy the whole key again, or ask $ADMIN for a new one." ;;
+      3) say "That doesn't look like a team key. A team key starts with sk-team- and has no spaces." ;;
+    esac
+    # Go back to the key that worked, if there was one.
+    TEAM_KEY="$working"
+    can_ask || return 1
+    say ""
+  done
 }
 
 # Prints the folder of setup scripts for the Fair Share version the proxy runs,
@@ -596,12 +886,12 @@ fs_scripts_url() {
   printf '%s\n' "$url"
 }
 
-# Reads this person's settings from the proxy into FS_URL, FS_AGY_MODEL and
-# FS_AGY_MODELS, as the usage page does. Returns 2 when the proxy refuses the
+# Reads this person's name and settings from the proxy into FS_NAME, FS_URL,
+# FS_AGY_MODEL and FS_AGY_MODELS, as the usage page does. Returns 2 when the proxy refuses the
 # key, and 1 when it can't be reached.
 fs_settings() {
   local body code
-  FS_URL="$PROXY" FS_AGY_MODEL="" FS_AGY_MODELS=""
+  FS_URL="$PROXY" FS_NAME="" FS_AGY_MODEL="" FS_AGY_MODELS=""
   body="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
   # The key reaches curl on stdin, so it never shows in the process list.
   code="$(printf 'Authorization: Bearer %s\n' "$TEAM_KEY" | curl -sS -m 20 -o "$body" -w '%{http_code}' -H @- -H 'X-Fairshare-Usage: 1' "$PROXY/v1/models" 2>/dev/null || true)"
@@ -610,6 +900,7 @@ fs_settings() {
     401) rm -f "$body"; return 2 ;;
     *) rm -f "$body"; return 1 ;;
   esac
+  FS_NAME="$(json_field "$body" name)"
   FS_URL="$(json_field "$body" public_url)"
   FS_URL="${FS_URL%/}"
   [ -n "$FS_URL" ] || FS_URL="$PROXY"
@@ -653,43 +944,19 @@ t3_state() {
   echo "models: ${models:-none}"
 }
 
-# Connects the agents to the team proxy during setup. When it can't, it says
-# why and returns 1, and setup goes on: the skills and tools don't need it.
+# Connects the agents to the team proxy with the key from step_team_key. When it
+# can't, it says why and returns 1, and setup goes on: the skills and tools
+# don't need it.
 setup_team_proxy() {
-  local scripts t3 status=0
-  [ -z "${BACALT_SKIP_FAIRSHARE:-}" ] || return 0
-  say ""
-  team_key ask
-  if [ -z "$TEAM_KEY" ]; then
-    say "Skipped connecting Claude Code, Codex and Antigravity to the BacAlt team proxy, because there's no team key. Run the command again once a BacAlt admin gives you one."
-    return 1
-  fi
-  case "$TEAM_KEY" in
-    *[!A-Za-z0-9._-]*)
-      say "WARNING: that doesn't look like a team key. Copy it again from the BacAlt admin's message, then run the command again."
-      return 1
-      ;;
-  esac
-  fs_settings || status=$?
-  case "$status" in
-    0) ;;
-    2)
-      say "WARNING: the BacAlt team proxy didn't accept that team key. Check it with a BacAlt admin, then run the command again."
-      return 1
-      ;;
-    *)
-      say "WARNING: couldn't reach the BacAlt team proxy at $PROXY. Connect this computer to the BacAlt network (step 1), then run the command again."
-      return 1
-      ;;
-  esac
+  local scripts t3
   if ! scripts="$(fs_scripts_url)"; then
-    say "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask IT."
+    say "WARNING: the BacAlt team proxy didn't say which version of its setup to run. Run the command again later, or ask $ADMIN."
     return 1
   fi
   say "Connecting Claude Code, Codex and Antigravity to the BacAlt team proxy..."
   t3="$(t3_state)"
   if ! fs_run "$scripts"; then
-    say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask IT."
+    say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask $ADMIN."
     return 1
   fi
   printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE" || return 1
@@ -737,18 +1004,51 @@ undo_team_proxy() {
 cmd_setup() {
   [ "$OS" != "other" ] || die "this installer is for Mac and Linux. On Windows, use the PowerShell command from https://github.com/bacaltHQ/install."
 
-  say "Installing the BacAlt skills and tools..."
+  local network_ok=1 github_ok=1 key_ok=1
   mkdir -p "$BASE"
-  if [ -z "$ARCHIVE_DIR" ]; then
-    ensure_gh
-    ensure_access
+  say "Setting up $(printf '%s' "$MACHINE" | tr 'T' 't') for BacAlt."
+  say ""
+  say "You need three things, which $ADMIN can give you:"
+  say "  - a bacalt.bio Google account"
+  say "  - an invitation to $ORG on GitHub, for your own GitHub account"
+  say "  - a team key"
+  say "Missing one? Go ahead anyway. Setup tells you what to ask for. You can close this"
+  say "window at any time and paste the same command again later."
+
+  step 1 "connect to the BacAlt network"
+  if [ -n "${BACALT_SKIP_NETWORK:-}" ]; then
+    say "Skipped."
+  else
+    step_network || network_ok=0
   fi
 
-  local sha
-  sha="$(remote_sha)" || die "couldn't look up the latest version. Check your internet connection and run the command again."
-  if [ "$sha" != "$(current_sha)" ]; then
-    say "Downloading the skills and tools..."
-    install_snapshot "$sha" || die "couldn't download the skills and tools. Check your internet connection and run the command again."
+  step 2 "sign in to GitHub"
+  if [ -n "$ARCHIVE_DIR" ]; then
+    say "Skipped."
+  else
+    step_github || github_ok=0
+  fi
+
+  step 3 "add your team key"
+  if [ -n "${BACALT_SKIP_FAIRSHARE:-}" ]; then
+    say "Skipped."
+  elif [ "$network_ok" = 0 ]; then
+    say "Your team key can be checked only on the BacAlt network, so this waits for step 1."
+    key_ok=0
+  else
+    step_team_key || key_ok=0
+  fi
+
+  step 4 "install the agents, skills and tools"
+  if [ "$github_ok" = 1 ]; then
+    local sha
+    sha="$(remote_sha)" || die "couldn't look up the latest version. Check your internet connection and run the command again."
+    if [ "$sha" != "$(current_sha)" ]; then
+      say "Downloading the skills and tools..."
+      install_snapshot "$sha" || die "couldn't download the skills and tools. Check your internet connection and run the command again."
+    fi
+  else
+    say "The skills and tools wait for step 2."
   fi
 
   local saved=0
@@ -764,22 +1064,47 @@ cmd_setup() {
   # which need them.
   local tools_ok=1 scheduled=1 proxy_ok=1 had_rtk=0
   command -v rtk >/dev/null 2>&1 && had_rtk=1
-  setup_team_proxy || proxy_ok=0
+  if [ "$key_ok" = 0 ]; then
+    say "Connecting Claude Code, Codex and Antigravity waits for your team key."
+  elif [ -z "${BACALT_SKIP_FAIRSHARE:-}" ]; then
+    setup_team_proxy || proxy_ok=0
+  fi
   run_tools update || tools_ok=0
   # Fair Share adds its savings report only when it finds rtk, which the tools
   # step may have just installed.
   if [ -n "$FS_RAN" ] && [ "$had_rtk" = 0 ] && [ -x "$BIN/rtk" ]; then
     fs_run "$FS_RAN" --no-install >/dev/null 2>&1 || true
   fi
+  # The hourly job also finishes the skills and tools by itself once GitHub
+  # gives access.
   schedule || scheduled=0
 
-  local names
+  local names unfinished=0
+  [ "$network_ok$github_ok$key_ok" = 111 ] || unfinished=1
   names="$(installed_names)"
   say ""
-  if [ -n "$names" ]; then
+  if [ "$unfinished" = 1 ]; then
+    say "Almost there. What's done stays done. Still to do:"
+    [ "$network_ok" = 1 ] || say "  - Step 1, the BacAlt network: sign in with your bacalt.bio Google account. No account? Ask $ADMIN."
+    if [ "$github_ok" = 0 ]; then
+      say "  - Step 2, GitHub: ask $ADMIN to invite ${GITHUB_LOGIN:-your GitHub username} to $ORG, then accept at https://github.com/orgs/$ORG/invitation"
+    fi
+    [ "$key_ok" = 1 ] || say "  - Step 3, the team key: ask $ADMIN for your key, and have it ready to paste."
+    say "Then paste the same command again:"
+    say "  $INSTALL_LINE"
+  elif [ -n "$names" ]; then
     say "Done. Installed skills: $names"
   else
     say "Done. There are no skills yet. They arrive by themselves once they're added."
+  fi
+  if [ -n "$NETWORK_ACCOUNT$GITHUB_LOGIN$TEAM_KEY" ]; then
+    say ""
+    say "Your accounts on this computer:"
+    [ -z "$NETWORK_ACCOUNT" ] || say "  BacAlt network: $NETWORK_ACCOUNT"
+    [ -z "$GITHUB_LOGIN" ] || say "  GitHub: $GITHUB_LOGIN"
+    [ -z "$TEAM_KEY" ] || say "  Team key: ${FS_NAME:-unknown name}, $(key_end)"
+    say "Is one of them wrong? Paste the same command again and change it when setup asks."
+    say ""
   fi
   if [ "$tools_ok" = 0 ]; then
     say "WARNING: some BacAlt tools didn't install. The reason is above. Run the command again, or run: bacalt repair"
@@ -790,8 +1115,9 @@ cmd_setup() {
   if [ "$scheduled" = 1 ]; then
     say "$MACHINE checks for new and changed skills and tools every hour."
   else
-    say "WARNING: couldn't set up the hourly update. Run the command again, or ask IT."
+    say "WARNING: couldn't set up the hourly update. Run the command again, or ask $ADMIN."
   fi
+  [ "$unfinished" = 0 ] || exit 1
   # T3 Code reads PATH and the agents' settings only when it starts.
   if [ "$OS" = "mac" ]; then
     say "Quit T3 Code with Command and Q, open it again, then start a new thread to use them."
@@ -817,6 +1143,8 @@ cmd_update() {
   if ! sha="$(remote_sha 2>/dev/null)" || [ -z "$sha" ]; then
     if [ -z "$ARCHIVE_DIR" ] && ! gh auth status --hostname github.com >/dev/null 2>&1; then
       say "Signed out of GitHub, so no updates. Run the install command again to sign in."
+    elif [ -z "$ARCHIVE_DIR" ] && github_answers && ! can_read; then
+      say "This GitHub account can't open $REPO yet, so no updates. Will try again in an hour."
     else
       say "Couldn't reach GitHub. Will try again in an hour."
     fi
@@ -847,13 +1175,13 @@ cmd_uninstall() {
   if [ -d "$SNAPSHOT" ] && ! run_tools remove; then
     say ""
     say "Couldn't remove every tool, so $BASE stays for another try. The reason is above."
-    say "Run the uninstall command again, or ask IT."
+    say "Run the uninstall command again, or ask $ADMIN."
     exit 1
   fi
   if ! undo_team_proxy; then
     say ""
     say "Couldn't disconnect the agents from the BacAlt team proxy, so $BASE stays for another try. The reason is above."
-    say "Run the uninstall command again, or ask IT."
+    say "Run the uninstall command again, or ask $ADMIN."
     exit 1
   fi
   local target entry dest

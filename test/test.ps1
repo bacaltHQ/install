@@ -29,6 +29,8 @@ $env:BACALT_INSTALLER_URL = ([uri]$Installer).AbsoluteUri
 if (-not $env:CI) { $env:BACALT_NO_SCHEDULE = '1' }
 # Only the team proxy tests below run Fair Share, against a fake proxy.
 $env:BACALT_SKIP_FAIRSHARE = '1'
+# test\accounts.ps1 and test\tailscale.ps1 cover the network step.
+$env:BACALT_SKIP_NETWORK = '1'
 
 $Base = Join-Path $UserHome '.bacalt'
 $Skills = Join-Path $Base 'tooling\skills'
@@ -286,7 +288,8 @@ try {
     # A key saved for this Windows user would stand in for a missing one.
     if (-not [Environment]::GetEnvironmentVariable('FAIRSHARE_KEY', 'User')) {
       $out = Invoke-Piped
-      Check 'setup without a team key says so' { $out -match "there's no team key" }
+      Check 'setup without a team key says so' { $out -match "There's no team key" }
+      Check "setup without a team key says what's left" { $out -match 'Step 3, the team key: ask a BacAlt admin' }
       Check 'setup without a team key still installs the skills' { Test-PointsTo (Join-Path $env:BACALT_HOME '.claude\skills\alpha') (Join-Path $Base 'tooling\skills\alpha') }
       Check "setup without a team key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
     }
@@ -294,7 +297,7 @@ try {
     $env:FAIRSHARE_KEY = 'sk-team-bad'
     $out = Invoke-Piped
     Check 'setup says when the proxy refuses the key' { $out -match "didn't accept that team key" }
-    Check 'setup with a refused key still finishes' { $out -match 'Done\.' }
+    Check "setup with a refused key says what's left" { $out -match 'Step 3, the team key' }
     Check "setup with a refused key doesn't run Fair Share" { -not (Test-ToolsLogged 'fairshare args') }
 
     Remove-Item -LiteralPath (Get-ToolsLog) -ErrorAction SilentlyContinue
@@ -414,7 +417,7 @@ try {
     Check 'uninstall removes the real install' { Test-Gone $Base }
   }
 } finally {
-  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE -ErrorAction SilentlyContinue
+  Remove-Item Env:BACALT_HOME, Env:BACALT_ARCHIVE_DIR, Env:BACALT_INSTALLER_URL, Env:BACALT_GH_DOWNLOAD, Env:BACALT_IGNORE_SYSTEM_NODE, Env:FAKE_TOOLS_FAIL, Env:BACALT_SKIP_FAIRSHARE, Env:BACALT_SKIP_NETWORK -ErrorAction SilentlyContinue
   Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue
 }
 
