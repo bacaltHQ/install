@@ -20,7 +20,7 @@ if (-not $env:CI) {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Installer = Join-Path $Root 'install.ps1'
-$Scenarios = @('FirstRun', 'KeepEverything', 'ChangeEverything', 'Invited', 'WrongGitHub', 'LaterThenBack', 'SharedMachine', 'OldKey', 'NoNetwork', 'NobodyThere')
+$Scenarios = @('FirstRun', 'KeepEverything', 'ChangeEverything', 'Invited', 'WrongGitHub', 'LaterThenBack', 'StaffTeam', 'ExpiringSignIn', 'SharedMachine', 'OldKey', 'NoNetwork', 'NobodyThere')
 
 if (-not $Scenario) {
   $base = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
@@ -96,12 +96,21 @@ const login = read("login");
 const state = login ? read(login) : "";
 const answer = (value) => { console.log(value || '{"message":"Not Found"}'); process.exit(value ? 0 : 1); };
 const [command, what] = process.argv.slice(2);
-if (command === "auth" && what === "login") {
+const expiring = path.join(dir, "expiring");
+if (command === "auth" && what === "login" && process.argv[4] === "--help") console.log("      --no-expiring[=true|false]");
+else if (command === "auth" && what === "login") {
+  fs.appendFileSync(path.join(dir, "logins"), process.argv.slice(2).join(" ") + "\n");
   const [next, ...rest] = read("next").split(/\r?\n/);
   fs.writeFileSync(path.join(dir, "next"), rest.join("\n"));
   if (next === "fail") process.exit(1);
   fs.writeFileSync(path.join(dir, "login"), next);
-} else if (command === "auth") process.exit(login ? 0 : 1);
+  fs.rmSync(expiring, { force: true });
+} else if (command === "auth" && what === "status") console.log(fs.existsSync(expiring) ? "  - Expiring token that gh refreshes automatically" : "");
+else if (command === "auth") {
+  // gh auth token
+  if (login) console.log("fake-token");
+  process.exit(login ? 0 : 1);
+}
 else if (what === "user") answer(login);
 else if (what === "user/memberships/orgs/bacaltHQ") {
   // Someone accepts the invitation while setup waits.
@@ -253,6 +262,27 @@ switch ($Scenario) {
     Invoke-Setup @('', '', 'sk-team-good', '')
     Check 'running it again finishes' { $script:Status -eq 0 -and $script:Left -eq 0 }
   }
+  'StaffTeam' {
+    $env:FAIRSHARE_KEY = 'sk-team-good'
+    Set-File (Join-Path $Gh 'me') 'active'
+    Invoke-Setup @('', 'later', '')
+    Check 'the list says to join the staff team' { $script:Left -eq 0 -and (Said 'Step 2, GitHub: ask a BacAlt admin to add me to the staff team') }
+    # T3 Code gets opened while the person waits for access.
+    New-Item -ItemType Directory -Force -Path (Join-Path $UserHome '.t3\userdata') | Out-Null
+    Remove-Item -LiteralPath $KeyFile
+    & cmd.exe /c "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $Base 'install.ps1')`" update background >nul 2>&1 <nul"
+    Check 'the hourly update still sets up T3 Code' { Test-File $KeyFile 'sk-team-good' }
+  }
+  'ExpiringSignIn' {
+    $env:FAIRSHARE_KEY = 'sk-team-good'
+    Set-File (Join-Path $Gh 'expiring') 'yes'
+    Set-File (Join-Path $Gh 'next') @('fail', 'me')
+    Invoke-Setup @('', '')
+    Check 'setup goes on when the new sign-in fails' { $script:Status -eq 0 -and $script:Left -eq 0 -and (Said 'so the old one stays') }
+    Invoke-Setup @('', '')
+    Check 'running it again replaces it' { -not (Test-Path -LiteralPath (Join-Path $Gh 'expiring')) }
+    Check "the new one doesn't expire" { (Get-Content -LiteralPath (Join-Path $Gh 'logins') -Raw).Contains('--no-expiring') }
+  }
   'SharedMachine' {
     $env:FAIRSHARE_KEY = 'sk-team-good'
     Set-File (Join-Path $Ts 'login') 'tagged-devices'
@@ -271,7 +301,7 @@ switch ($Scenario) {
     $env:FAIRSHARE_KEY = 'sk-team-good'
     Set-File (Join-Path $Ts 'login') ''
     Set-File (Join-Path $Ts 'next') 'fail'
-    Invoke-Setup @('later', 'later', '')
+    Invoke-Setup @('later', '')
     Check "setup says it isn't finished" { $script:Status -eq 1 -and $script:Left -eq 0 }
     Check 'the team key waits' { Said 'so this waits for step 1' }
     Check 'the skills still install' { Test-Path -LiteralPath (Join-Path $UserHome '.claude\skills\alpha\SKILL.md') }

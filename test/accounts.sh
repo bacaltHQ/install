@@ -42,12 +42,15 @@ login="$(cat "$HOME/gh/login" 2>/dev/null)"
 state="$(cat "$HOME/gh/$login" 2>/dev/null)"
 case "$1 $2" in
   "auth login")
+    [ "${3:-}" != --help ] || { echo "      --no-expiring[=true|false]"; exit 0; }
+    echo "$*" >>"$HOME/gh/logins"
     next="$(head -n 1 "$HOME/gh/next")"
     sed '1d' "$HOME/gh/next" >"$HOME/gh/rest" && mv "$HOME/gh/rest" "$HOME/gh/next"
     [ "$next" != fail ] || exit 1
     echo "$next" >"$HOME/gh/login"
+    rm -f "$HOME/gh/expiring"
     ;;
-  "auth status") [ -n "$login" ] ;;
+  "auth status") [ ! -f "$HOME/gh/expiring" ] || echo "  - Expiring token that gh refreshes automatically" ;;
   "api user") [ -n "$login" ] && echo "$login" || { echo '{"message":"Bad credentials"}'; exit 1; } ;;
   "api user/memberships/orgs/bacaltHQ")
     # Someone accepts the invitation while setup waits.
@@ -247,6 +250,42 @@ EOF
   check "later: the skills are installed" test -f "$HOME/.claude/skills/alpha/SKILL.md"
 }
 
+staff_team() {
+  new_home staffteam
+  save_key sk-team-good
+  echo active >"$HOME/gh/me"
+  run_setup <<EOF
+$KEEP_NETWORK
+Type later and press Return => later
+If that's you, press Return => 
+EOF
+  check "not in the staff team: the list says to join it" said "Step 2, GitHub: ask a BacAlt admin to add me to the staff team"
+  # T3 Code gets opened while the person waits for access.
+  mkdir -p "$HOME/.t3/userdata"
+  : >"$HOME/.config/fairshare/key"
+  FAIRSHARE_KEY=sk-team-good bash "$HOME/.bacalt/install.sh" update >"$HOME/update.log" 2>&1
+  check "not in the staff team: the hourly update still sets up T3 Code" is "$HOME/.config/fairshare/key" sk-team-good
+}
+
+expiring_sign_in() {
+  new_home expiring
+  save_key sk-team-good
+  touch "$HOME/gh/expiring"
+  printf 'fail\nme\n' >"$HOME/gh/next"
+  run_setup <<EOF
+$KEEP_NETWORK
+If that's you, press Return => 
+EOF
+  check "expiring sign-in: setup goes on when the new one fails" [ "$STATUS" = 0 ]
+  check "expiring sign-in: it says the old one stays" said "so the old one stays"
+  run_setup <<EOF
+$KEEP_NETWORK
+If that's you, press Return => 
+EOF
+  check "expiring sign-in: running it again replaces it" [ ! -f "$HOME/gh/expiring" ]
+  check "expiring sign-in: the new one doesn't expire" grep -q -- --no-expiring "$HOME/gh/logins"
+}
+
 shared_machine() {
   new_home shared
   save_key sk-team-good
@@ -281,7 +320,6 @@ no_network() {
   echo fail >"$HOME/ts/next"
   run_setup <<EOF
 Press Return to try again with a new link => later
-Press Return to try again, or type later => later
 $KEEP_GITHUB
 EOF
   check "no network: setup says it isn't finished" [ "$STATUS" = 1 ]
@@ -300,7 +338,7 @@ nobody_there() {
   check "no terminal: it says what to ask for" said "Please invite me to bacaltHQ on GitHub. My username is stranger."
 }
 
-SCENARIOS="first_run keep_everything change_everything invited wrong_github later_then_back shared_machine old_key no_network nobody_there"
+SCENARIOS="first_run keep_everything change_everything invited wrong_github later_then_back staff_team expiring_sign_in shared_machine old_key no_network nobody_there"
 for scenario in $SCENARIOS; do
   (
     trap - EXIT

@@ -99,7 +99,8 @@
   $State = @{
     Output = ''; Background = ($Mode -eq 'update' -and $InBackground)
     TeamKey = ''; FsUrl = $Proxy; FsName = ''; FsAgyModel = ''; FsAgyModels = ''
-    NetworkAccount = ''; GitHubLogin = ''; Unfinished = $false
+    NetworkAccount = ''; GitHubLogin = ''; GitHubTodo = 'sign in with your own GitHub account when setup asks.'
+    Unfinished = $false
   }
 
   $ProgressPreference = 'SilentlyContinue'
@@ -273,6 +274,8 @@
       $env:BACALT_ADMIN_CONTACT = $Admin
       while ($true) {
         $process = Start-Process -FilePath 'powershell.exe' -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$script`" setup" -NoNewWindow -Wait -PassThru
+        # 3 means the person already chose to do this later.
+        if ($process.ExitCode -eq 3) { return $false }
         if ($process.ExitCode -eq 0) {
           if (Wait-ForProxy) {
             if (Invoke-Native 'powershell.exe' $connected) { $State.NetworkAccount = ([string]@($State.Output -split "`n")[-1]).Trim() }
@@ -365,11 +368,21 @@
     $empty = [System.IO.Path]::GetTempFileName()
     try {
       $argList = @('auth', 'login', '--hostname', 'github.com', '--git-protocol', 'https', '--web', '--clipboard')
+      # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it.
+      # When a renewal fails, the hourly updates stop until the person signs in
+      # again.
+      if ((Invoke-Native $Gh @('auth', 'login', '--help')) -and $State.Output -match '--no-expiring') { $argList += '--no-expiring' }
       $process = Start-Process -FilePath $Gh -ArgumentList $argList -RedirectStandardInput $empty -NoNewWindow -Wait -PassThru
       return ($process.ExitCode -eq 0)
     } finally {
       Remove-Item -LiteralPath $empty -ErrorAction SilentlyContinue
     }
+  }
+
+  # Whether the GitHub sign-in is the kind gh has to renew every 8 hours.
+  function Test-SignInExpires([string]$Gh) {
+    $null = Invoke-Native $Gh @('auth', 'status', '--active', '--hostname', 'github.com')
+    return ($State.Output -match 'Expiring token')
   }
 
   # Signs in with another GitHub account. gh keeps the old one, but stops using it.
@@ -392,13 +405,16 @@
     if ($Membership -eq 'pending') {
       Write-Host "You've been invited, and the invitation is waiting for you:"
       Write-Host "  Open https://github.com/orgs/$Org/invitation and click Join."
+      $State.GitHubTodo = "accept your invitation at https://github.com/orgs/$Org/invitation"
     } elseif ($Membership -eq 'active') {
       Write-Host "You're a member of $Org, but not of its staff team. Send this to ${Admin}:"
       Write-Host "  `"Please add my GitHub account to the staff team in $Org. My username is $login.`""
+      $State.GitHubTodo = "ask $Admin to add $login to the staff team in $Org."
     } else {
       Write-Host "Send this to ${Admin}:"
       Write-Host "  `"Please invite me to $Org on GitHub. My username is $login.`""
       Write-Host 'GitHub then emails you an invitation. Open it and click Join.'
+      $State.GitHubTodo = "ask $Admin to invite $login to $Org, then accept at https://github.com/orgs/$Org/invitation"
     }
   }
 
@@ -438,6 +454,12 @@
         $as = if ($State.GitHubLogin) { " as $($State.GitHubLogin)" } else { '' }
         Write-Host "Signed in to GitHub$as. This account can open the BacAlt files."
         if ($fresh) { return $true }
+        if (Test-SignInExpires $gh) {
+          Write-Host "This PC's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
+          if (Invoke-SignIn $gh) { $fresh = $true; continue }
+          Write-Host "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry." -ForegroundColor Yellow
+          return $true
+        }
         if ((Read-Answer 'Press Enter to keep this account, or type new to use another one') -ne 'new') { return $true }
         if (Switch-GitHub $gh) { $fresh = $true }
       } elseif ($State.GitHubLogin) {
@@ -1147,7 +1169,7 @@
 
     Sync-Link -ShowSkipped
     Remove-OldLayout -Setup
-    if ($githubOk) { Install-VcRuntime }
+    Install-VcRuntime
     # The team proxy step installs the agents, so it goes before the tools,
     # which need them.
     $proxyOk = $true
@@ -1175,10 +1197,7 @@
     if ($State.Unfinished) {
       Write-Host "Almost there. What's done stays done. Still to do:" -ForegroundColor Yellow
       if (-not $networkOk) { Write-Host "  - Step 1, the BacAlt network: sign in with your bacalt.bio Google account. No account? Ask $Admin." }
-      if (-not $githubOk) {
-        $who = if ($State.GitHubLogin) { $State.GitHubLogin } else { 'your GitHub username' }
-        Write-Host "  - Step 2, GitHub: ask $Admin to invite $who to $Org, then accept at https://github.com/orgs/$Org/invitation"
-      }
+      if (-not $githubOk) { Write-Host "  - Step 2, GitHub: $($State.GitHubTodo)" }
       if (-not $keyOk) { Write-Host "  - Step 3, the team key: ask $Admin for your key, and have it ready to paste." }
       Write-Host 'Then paste the same command again:'
       Write-Host "  $InstallLine"
@@ -1245,6 +1264,8 @@
         Write-Note "Couldn't reach GitHub. Will try again in an hour."
       }
       Sync-Link
+      # The team proxy doesn't need GitHub access.
+      Update-TeamProxy
       return
     }
     if ($sha -ne (Get-CurrentSha)) {

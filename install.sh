@@ -199,7 +199,7 @@ wait_for_proxy() {
 # Joins the BacAlt network with tailscale.sh, which sits next to this script.
 # Returns 1 when that has to wait.
 step_network() {
-  local script="$BASE/.tailscale.$$.sh"
+  local script="$BASE/.tailscale.$$.sh" status
   while ! curl -fsSL --connect-timeout 10 -o "$script" "${INSTALLER_URL%/*}/tailscale.sh" 2>/dev/null; do
     say "Couldn't download the network setup. Check your internet connection."
     try_again || { rm -f "$script"; return 1; }
@@ -211,7 +211,9 @@ step_network() {
     return 0
   fi
   while :; do
-    if BACALT_FROM_INSTALLER=1 BACALT_ADMIN_CONTACT="$ADMIN" bash "$script" setup </dev/null; then
+    status=0
+    BACALT_FROM_INSTALLER=1 BACALT_ADMIN_CONTACT="$ADMIN" bash "$script" setup </dev/null || status=$?
+    if [ "$status" = 0 ]; then
       if wait_for_proxy; then
         NETWORK_ACCOUNT="$(bash "$script" connected 2>/dev/null </dev/null || true)"
         rm -f "$script"
@@ -219,6 +221,10 @@ step_network() {
       fi
       say "This computer is on the BacAlt network, but the team proxy at $PROXY doesn't answer."
       say "If Tailscale's menu shows another account as the active one, pick your BacAlt account there. If not, tell $ADMIN that the team proxy doesn't answer."
+    elif [ "$status" = 3 ]; then
+      # The person already chose to do this later.
+      rm -f "$script"
+      return 1
     fi
     try_again || { rm -f "$script"; return 1; }
   done
@@ -269,6 +275,8 @@ install_gh() {
 }
 
 GITHUB_LOGIN=""
+# What's left to do for GitHub, for the list at the end.
+GITHUB_TODO="sign in with your own GitHub account when setup asks."
 
 ensure_gh() {
   if [ -n "${BACALT_GH_DOWNLOAD:-}" ] || ! command -v gh >/dev/null 2>&1; then
@@ -314,8 +322,21 @@ sign_in() {
   say "This window waits here until you're done."
   say ""
   open_page "https://github.com/login/device"
+  # Since gh 2.108 a new sign-in expires after 8 hours unless gh renews it. When
+  # a renewal fails, the hourly updates stop until the person signs in again.
+  case "$(gh auth login --help 2>/dev/null || true)" in
+    *--no-expiring*) flags+=(--no-expiring) ;;
+  esac
   # No terminal input, so gh prints the code and waits instead of asking questions.
   gh auth login --hostname github.com --git-protocol https --web ${flags[@]+"${flags[@]}"} </dev/null
+}
+
+# Whether the GitHub sign-in is the kind gh has to renew every 8 hours.
+sign_in_expires() {
+  case "$(gh auth status --active --hostname github.com 2>&1 || true)" in
+    *"Expiring token"*) return 0 ;;
+  esac
+  return 1
 }
 
 # Prints "active" for a member of the BacAlt organization on GitHub, "pending"
@@ -362,15 +383,18 @@ explain_access() {
     pending)
       say "You've been invited, and the invitation is waiting for you:"
       say "  Open https://github.com/orgs/$ORG/invitation and click Join."
+      GITHUB_TODO="accept your invitation at https://github.com/orgs/$ORG/invitation"
       ;;
     active)
       say "You're a member of $ORG, but not of its staff team. Send this to $ADMIN:"
       say "  \"Please add my GitHub account to the staff team in $ORG. My username is $GITHUB_LOGIN.\""
+      GITHUB_TODO="ask $ADMIN to add $GITHUB_LOGIN to the staff team in $ORG."
       ;;
     *)
       say "Send this to $ADMIN:"
       say "  \"Please invite me to $ORG on GitHub. My username is $GITHUB_LOGIN.\""
       say "GitHub then emails you an invitation. Open it and click Join."
+      GITHUB_TODO="ask $ADMIN to invite $GITHUB_LOGIN to $ORG, then accept at https://github.com/orgs/$ORG/invitation"
       ;;
   esac
 }
@@ -411,6 +435,12 @@ step_github() {
     if can_read; then
       say "Signed in to GitHub${GITHUB_LOGIN:+ as $GITHUB_LOGIN}. This account can open the BacAlt files."
       [ -z "$fresh" ] || return 0
+      if sign_in_expires; then
+        say "This computer's GitHub sign-in expires after 8 hours, which can stop the hourly updates. Sign in once more to get one that doesn't expire."
+        if sign_in; then fresh=1; continue; fi
+        say "WARNING: the new GitHub sign-in didn't finish, so the old one stays. Run the command again to retry."
+        return 0
+      fi
       ask "Press Return to keep this account, or type new to use another one:" || return 0
       [ "$ANSWER" = new ] || return 0
       if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi
@@ -1093,9 +1123,7 @@ cmd_setup() {
   if [ "$unfinished" = 1 ]; then
     say "Almost there. What's done stays done. Still to do:"
     [ "$network_ok" = 1 ] || say "  - Step 1, the BacAlt network: sign in with your bacalt.bio Google account. No account? Ask $ADMIN."
-    if [ "$github_ok" = 0 ]; then
-      say "  - Step 2, GitHub: ask $ADMIN to invite ${GITHUB_LOGIN:-your GitHub username} to $ORG, then accept at https://github.com/orgs/$ORG/invitation"
-    fi
+    [ "$github_ok" = 1 ] || say "  - Step 2, GitHub: $GITHUB_TODO"
     [ "$key_ok" = 1 ] || say "  - Step 3, the team key: ask $ADMIN for your key, and have it ready to paste."
     say "Then paste the same command again:"
     say "  $INSTALL_LINE"
@@ -1156,6 +1184,8 @@ cmd_update() {
       say "Couldn't reach GitHub. Will try again in an hour."
     fi
     link_all
+    # The team proxy doesn't need GitHub access.
+    refresh_team_proxy
     exit 0
   fi
   if [ "$sha" != "$(current_sha)" ]; then

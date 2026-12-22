@@ -6,11 +6,11 @@
 # To turn it on, paste this into a terminal, with the admin's public SSH key
 # (the one line in their .pub file) in quotes:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- on 'ssh-ed25519 AAAA... name'
 #
 # To turn it off:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- off
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/remote-access.sh | sudo bash -s -- off
 #
 # Commands:
 #

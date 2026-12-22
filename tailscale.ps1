@@ -51,7 +51,7 @@
   $Admin = if ($env:BACALT_ADMIN_CONTACT) { $env:BACALT_ADMIN_CONTACT } else { 'a BacAlt admin' }
   $Nested = [bool]$env:BACALT_FROM_INSTALLER
 
-  $State = @{ Step = 0; Steps = 4; Opened = $false }
+  $State = @{ Step = 0; Steps = 4; Opened = $false; ExitCode = 1 }
   $ProgressPreference = 'SilentlyContinue'
 
   function Write-Step([string]$Message) {
@@ -276,7 +276,11 @@
       Write-Info "That didn't work: $problem"
       $answer = Read-Answer '      Press Enter to try again with a new link, or type later to stop here'
       if ($null -eq $answer) { throw "$problem Run the command again to retry." }
-      if ($answer -eq 'later') { throw "$problem Run the command again when you're ready." }
+      if ($answer -eq 'later') {
+        # 3 tells install.ps1 that the person chose to stop, so it doesn't ask again.
+        $State.ExitCode = 3
+        throw "$problem Run the command again when you're ready."
+      }
     }
   }
 
@@ -371,5 +375,5 @@
   }
   # Only exit when running from a file. Under Invoke-Expression, exit would
   # close the user's PowerShell window.
-  if ($PSCommandPath -and $failed) { exit 1 }
+  if ($PSCommandPath -and $failed) { exit $State.ExitCode }
 } @args

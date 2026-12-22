@@ -224,7 +224,8 @@ sign_in() {
     info "That didn't work: $problem"
     ask "Press Return to try again with a new link, or type later to stop here:" ||
       die "$problem Run the command again to retry."
-    [ "$ANSWER" != later ] || die "$problem Run the command again when you're ready."
+    # 3 tells install.sh that the person chose to stop, so it doesn't ask again.
+    [ "$ANSWER" != later ] || { info "Run the command again when you're ready."; exit 3; }
   done
 }
 
