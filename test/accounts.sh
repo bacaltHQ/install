@@ -106,7 +106,9 @@ new_home() {
   mkdir -p "$HOME/.bacalt/bin" "$HOME/gh" "$HOME/ts" "$HOME/Library/Preferences" "$HOME/Tailscale.app/Contents/MacOS"
   cp "$TMP/gh" "$HOME/.bacalt/bin/gh"
   sed "s|__DIR__|$HOME/ts|; s|__TMP__/proxy/joined|$TMP/proxy/$1|" "$TMP/tailscale" >"$HOME/tailscale"
-  chmod +x "$HOME/.bacalt/bin/gh" "$HOME/tailscale"
+  # Signing in uses sudo on Linux, which would wait for a real password.
+  printf '#!/bin/sh\nexec "$@"\n' >"$HOME/.bacalt/bin/sudo"
+  chmod +x "$HOME/.bacalt/bin/gh" "$HOME/.bacalt/bin/sudo" "$HOME/tailscale"
   export BACALT_TAILSCALE_CLI="$HOME/tailscale" BACALT_TAILSCALE_APP="$HOME/Tailscale.app"
   export BACALT_TAILSCALE_APPSTORE_PREFS="$HOME/Library/Preferences/io.tailscale.ipn.macos.plist"
   echo yes >"$HOME/gh/me"
@@ -245,6 +247,19 @@ EOF
   check "later: the skills are installed" test -f "$HOME/.claude/skills/alpha/SKILL.md"
 }
 
+shared_machine() {
+  new_home shared
+  save_key sk-team-good
+  echo tagged-devices >"$HOME/ts/login"
+  run_setup <<EOF
+$KEEP_NETWORK
+$KEEP_GITHUB
+If that's you, press Return => 
+EOF
+  check "shared machine: setup finishes" [ "$STATUS" = 0 ]
+  check "shared machine: Tailscale's internal name doesn't show" not_said "tagged-devices"
+}
+
 old_key() {
   new_home oldkey
   save_key sk-team-revoked-9999
@@ -285,7 +300,7 @@ nobody_there() {
   check "no terminal: it says what to ask for" said "Please invite me to bacaltHQ on GitHub. My username is stranger."
 }
 
-SCENARIOS="first_run keep_everything change_everything invited wrong_github later_then_back old_key no_network nobody_there"
+SCENARIOS="first_run keep_everything change_everything invited wrong_github later_then_back shared_machine old_key no_network nobody_there"
 for scenario in $SCENARIOS; do
   (
     trap - EXIT

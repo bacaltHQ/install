@@ -133,11 +133,15 @@
     return ($status -and $status.BackendState -eq 'Running' -and (Get-ControlUrl) -eq $Server)
   }
 
-  # The account this PC is signed in with, usually an email address.
+  # The account this PC is signed in with, usually an email address. A machine
+  # that an admin added has no person's account, and Tailscale calls it
+  # "tagged-devices", so this returns nothing.
   function Get-Account {
     $status = Get-TailscaleStatus
     if (-not $status -or -not $status.User -or -not $status.Self) { return '' }
-    return [string]$status.User."$($status.Self.UserID)".LoginName
+    $account = [string]$status.User."$($status.Self.UserID)".LoginName
+    if ($account -eq 'tagged-devices') { return '' }
+    return $account
   }
 
   # True for an email address outside BacAlt. A name without @ belongs to a

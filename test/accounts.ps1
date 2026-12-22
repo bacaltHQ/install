@@ -20,7 +20,7 @@ if (-not $env:CI) {
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $Installer = Join-Path $Root 'install.ps1'
-$Scenarios = @('FirstRun', 'KeepEverything', 'ChangeEverything', 'Invited', 'WrongGitHub', 'LaterThenBack', 'OldKey', 'NoNetwork', 'NobodyThere')
+$Scenarios = @('FirstRun', 'KeepEverything', 'ChangeEverything', 'Invited', 'WrongGitHub', 'LaterThenBack', 'SharedMachine', 'OldKey', 'NoNetwork', 'NobodyThere')
 
 if (-not $Scenario) {
   $base = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
@@ -252,6 +252,13 @@ switch ($Scenario) {
     Set-File (Join-Path $Gh 'stranger') 'yes'
     Invoke-Setup @('', '', 'sk-team-good', '')
     Check 'running it again finishes' { $script:Status -eq 0 -and $script:Left -eq 0 }
+  }
+  'SharedMachine' {
+    $env:FAIRSHARE_KEY = 'sk-team-good'
+    Set-File (Join-Path $Ts 'login') 'tagged-devices'
+    Invoke-Setup @('', '', '')
+    Check 'setup finishes' { $script:Status -eq 0 -and $script:Left -eq 0 }
+    Check "Tailscale's internal name doesn't show" { -not (Said 'tagged-devices') }
   }
   'OldKey' {
     $env:FAIRSHARE_KEY = 'sk-team-revoked-9999'

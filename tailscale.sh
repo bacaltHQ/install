@@ -119,13 +119,15 @@ connected_here() {
 }
 
 # Prints the account this computer is signed in with, usually an email address.
-# Self comes before User in the JSON, and names its account by UserID.
+# Self comes before User in the JSON, and names its account by UserID. A machine
+# that an admin added has no person's account, and Tailscale calls it
+# "tagged-devices", so this prints nothing.
 account() {
   { "${CLI[@]}" status --json --peers=false 2>/dev/null || true; } | awk '
     done { next }
     /"UserID":/ && id == "" { id = $0; gsub(/[^0-9]/, "", id); next }
     id != "" && index($0, "\"" id "\":") { found = 1 }
-    found && /"LoginName":/ { sub(/.*"LoginName": *"/, ""); sub(/".*/, ""); print; done = 1 }'
+    found && /"LoginName":/ { sub(/.*"LoginName": *"/, ""); sub(/".*/, ""); if ($0 != "tagged-devices") print; done = 1 }'
 }
 
 # True for an email address outside BacAlt. A name without @ belongs to a
