@@ -4,7 +4,7 @@
 #
 # To install, repair or sign in again, paste this into a terminal:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/install.sh | bash
 #
 # After that, ~/.bacalt/install.sh takes one of these commands:
 #
@@ -114,7 +114,7 @@ install_gh() {
     x86_64 | amd64) arch="amd64" ;;
     *) return 1 ;;
   esac
-  version="$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest 2>/dev/null || true)"
+  version="$(curl -fsSLI --connect-timeout 10 -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest 2>/dev/null || true)"
   version="${version##*/v}"
   case "$version" in
     [0-9]*) ;;
@@ -123,7 +123,7 @@ install_gh() {
 
   say "Downloading the GitHub CLI $version..."
   tmp="$(mktemp -d "$BASE/.gh.XXXXXX")" || return 1
-  if ! curl -fsSL -o "$tmp/gh.$ext" "https://github.com/cli/cli/releases/download/v$version/gh_${version}_${os}_${arch}.$ext"; then
+  if ! curl -fsSL --connect-timeout 10 -o "$tmp/gh.$ext" "https://github.com/cli/cli/releases/download/v$version/gh_${version}_${os}_${arch}.$ext"; then
     rm -rf "$tmp"
     return 1
   fi
@@ -257,7 +257,7 @@ install_snapshot() {
 fetch_installer() {
   local tmp
   tmp="$(mktemp "$BASE/.install.XXXXXX")" || return 1
-  if curl -fsSL -o "$tmp" "$INSTALLER_URL" 2>/dev/null && bash -n "$tmp" 2>/dev/null; then
+  if curl -fsSL --connect-timeout 10 -o "$tmp" "$INSTALLER_URL" 2>/dev/null && bash -n "$tmp" 2>/dev/null; then
     if [ -f "$SELF" ] && cmp -s "$tmp" "$SELF"; then
       rm -f "$tmp"
       return 2
@@ -374,7 +374,7 @@ ensure_node() {
   url="https://nodejs.org/dist/v$version"
   say "Downloading Node.js $version, which the tools need..."
   work="$(mktemp -d "$BASE/.node.XXXXXX")" || return 1
-  if ! curl -fsSL "$url/$name.tar.gz" -o "$work/$name.tar.gz" || ! curl -fsSL "$url/SHASUMS256.txt" -o "$work/SHASUMS256.txt"; then
+  if ! curl -fsSL --connect-timeout 10 "$url/$name.tar.gz" -o "$work/$name.tar.gz" || ! curl -fsSL --connect-timeout 10 "$url/SHASUMS256.txt" -o "$work/SHASUMS256.txt"; then
     rm -rf "$work"
     say "Couldn't download Node.js from nodejs.org."
     return 1
@@ -635,7 +635,7 @@ fs_run() {
   local scripts="$1" script status=0
   shift
   script="$(mktemp "$BASE/.fairshare.XXXXXX")" || return 1
-  if ! curl -fsSL -o "$script" "${BACALT_FAIRSHARE_SCRIPTS:-$scripts}setup.sh" 2>/dev/null; then
+  if ! curl -fsSL --connect-timeout 10 -o "$script" "${BACALT_FAIRSHARE_SCRIPTS:-$scripts}setup.sh" 2>/dev/null; then
     rm -f "$script"
     say "Couldn't download Fair Share's setup script from $scripts"
     return 1

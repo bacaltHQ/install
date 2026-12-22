@@ -4,11 +4,11 @@
 #
 # To set up, paste this into a terminal:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash
 #
 # To go back to Tailscale's own login server:
 #
-#   curl -fsSL https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
+#   curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/bacaltHQ/install/main/tailscale.sh | bash -s -- reset
 #
 # Commands:
 #
