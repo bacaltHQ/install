@@ -897,15 +897,12 @@
 
   # The first version of this installer kept its snapshot in .bacalt\skills and
   # ran a task called "BacAlt skills update". Sync-Link re-points the links;
-  # this removes the rest. The old task goes only during setup, because the
-  # hourly update may be running as that task, and it runs this same script.
-  function Remove-OldLayout([switch]$Setup) {
+  # this removes the rest. Register-UpdateTask removes the old task, only during
+  # setup, because the hourly update may be running as that task.
+  function Remove-OldLayout {
     $old = Join-Path $Base 'skills'
     if ((Test-Path -LiteralPath $ShaFile) -and (Test-Path -LiteralPath (Join-Path $old '.bacalt-sha'))) {
       Remove-Item -Recurse -Force -LiteralPath $old -ErrorAction SilentlyContinue
-    }
-    if ($Setup -and -not $env:BACALT_NO_SCHEDULE) {
-      Remove-SharedTask $OldTaskName | Out-Null
     }
   }
 
@@ -1229,7 +1226,8 @@
       throw
     }
     # Two tasks would run the same update at the same time.
-    if (-not (Remove-SharedTask $SharedTaskName)) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
+    $removed = @($SharedTaskName, $OldTaskName | ForEach-Object { Remove-SharedTask $_ })
+    if ($removed -contains $false) { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false }
   }
 
   function Invoke-Setup {
@@ -1282,7 +1280,7 @@
     }
 
     Sync-Link -ShowSkipped
-    Remove-OldLayout -Setup
+    Remove-OldLayout
     Install-VcRuntime
     Install-Git
     # The team proxy step installs the agents, so it goes before the tools,
