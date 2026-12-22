@@ -878,8 +878,8 @@ key_end() {
 }
 
 # Checks the team key with the proxy, and asks for one while a person is there
-# to answer. It shows whose key it is and asks every time, so a rerun can always
-# replace a key. Leaves a working key in TEAM_KEY, or returns 1 without one.
+# to answer. It shows whose key it is and asks whether to update it, and Return
+# keeps it. Leaves a working key in TEAM_KEY, or returns 1 without one.
 step_team_key() {
   local working="" status
   team_key
@@ -904,7 +904,16 @@ step_team_key() {
       0)
         working="$TEAM_KEY"
         say "This team key works. It belongs to ${FS_NAME:-someone at BacAlt} and $(key_end)."
-        ask_hidden "If that's you, press Return. If not, paste your own team key and press Return:" || return 0
+        ask "Update the team key? Type y to update it, or press Return to keep it [y/N]:" || return 0
+        case "$ANSWER" in
+          "" | n | no) return 0 ;;
+          y | yes) ;;
+          *)
+            say "Type y or n. If you want to paste a new key, type y first."
+            continue
+            ;;
+        esac
+        ask_hidden "Paste the new team key and press Return. It stays hidden. To keep the current key, press Return alone:" || return 0
         TEAM_KEY="$(clean_key "$ANSWER")"
         [ -n "$TEAM_KEY" ] || { TEAM_KEY="$working"; return 0; }
         continue
