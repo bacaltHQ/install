@@ -335,6 +335,8 @@ try {
     Check 'the hourly update leaves Fair Share alone while that list stays the same' { -not (Test-ToolsLogged 'fairshare args') }
 
     Set-Content -LiteralPath (Join-Path $proxyDir 'scripts') -Value $fsV14
+    # A PC set up before fairshare-t3 existed.
+    Remove-Item -LiteralPath (Join-Path $Base 'fairshare-t3')
     $null = Invoke-Saved 'update'
     Check 'the hourly update reruns Fair Share for a new version, installing nothing' { Test-ToolsLogged "fairshare args=-NoInstall url=http://127.0.0.1:$port key=sk-team-good" }
     Check 'the hourly update records the new version' { (Get-Content -LiteralPath (Join-Path $Base 'fairshare-scripts') -Raw).Trim() -eq $fsV14 }
@@ -381,6 +383,37 @@ try {
   )
   $token = & ([scriptblock]::Create("function Get-Gh { '$fakeGh' }" + "`n" + $tokenFunction.Extent.Text + "`n" + 'Get-GhToken'))
   Check 'the GitHub token leaves out the warning gh writes to stderr' { $token -eq 'ghu_faketoken123' }
+
+  Write-Host '== an hourly update that gets no answer from GitHub'
+  $ghDir = Join-Path $Tmp 'ghbin'
+  $env:BACALT_HOME = Join-Path $Tmp 'offlinehome'
+  $Base = Join-Path $env:BACALT_HOME '.bacalt'
+  $Self = Join-Path $Base 'install.ps1'
+  New-Item -ItemType Directory -Force -Path $ghDir, $Base | Out-Null
+  Copy-Item -LiteralPath $Installer -Destination $Self
+  # Signed in, but every request fails with $FAKE_GH_ERROR.
+  Set-Content -LiteralPath (Join-Path $ghDir 'gh.cmd') -Encoding ASCII -Value @(
+    '@echo off',
+    'if "%1 %2"=="auth token" (echo ghu_faketoken123& exit /b 0)',
+    'echo %FAKE_GH_ERROR% 1>&2',
+    'exit /b 1'
+  )
+  $savedPath = $env:Path
+  $env:Path = "$ghDir;$env:Path"
+  Remove-Item Env:BACALT_ARCHIVE_DIR
+  try {
+    $env:FAKE_GH_ERROR = 'error connecting to api.github.com'
+    $null = Invoke-Saved 'update'
+    $log = Get-Content -LiteralPath (Join-Path $Base 'update.log') -Raw
+    Check "an offline update says GitHub is out of reach, not that you're signed out" { $log -match "Couldn't reach GitHub" -and $log -notmatch 'Signed out' }
+    $env:FAKE_GH_ERROR = 'gh: Bad credentials (HTTP 401)'
+    $null = Invoke-Saved 'update'
+    Check 'an update with a refused sign-in says to sign in again' { (Get-Content -LiteralPath (Join-Path $Base 'update.log') -Raw) -match 'Signed out of GitHub' }
+  } finally {
+    $env:Path = $savedPath
+    $env:BACALT_ARCHIVE_DIR = $Archives
+    Remove-Item Env:FAKE_GH_ERROR -ErrorAction SilentlyContinue
+  }
 
   if ($args.Count -gt 0 -and $args[0] -eq 'real') {
     if (-not $env:GH_TOKEN) { throw 'test.ps1 real needs GH_TOKEN' }

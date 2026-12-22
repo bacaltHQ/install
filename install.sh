@@ -324,8 +324,15 @@ membership() {
   gh_field "user/memberships/orgs/$ORG" .state
 }
 
-github_answers() {
-  curl -sS -m 10 -o /dev/null https://api.github.com 2>/dev/null
+# Whether the GitHub sign-in is gone, rather than GitHub out of reach. `gh auth
+# status` can't tell: offline, as in the seconds after a computer wakes up, it
+# calls a good sign-in invalid.
+signed_out() {
+  gh auth token --hostname github.com >/dev/null 2>&1 || return 0
+  case "$(gh api user --silent 2>&1 || true)" in
+    *"HTTP 401"*) return 0 ;;
+  esac
+  return 1
 }
 
 open_page() {
@@ -415,7 +422,7 @@ step_github() {
         2) if switch_github; then fresh=1; else say "The GitHub sign-in didn't finish."; fi ;;
         *) return 1 ;;
       esac
-    elif ! github_answers; then
+    elif ! signed_out; then
       say "Couldn't reach GitHub. Check your internet connection."
       try_again || return 1
     elif sign_in; then
@@ -1141,9 +1148,9 @@ cmd_update() {
 
   local sha
   if ! sha="$(remote_sha 2>/dev/null)" || [ -z "$sha" ]; then
-    if [ -z "$ARCHIVE_DIR" ] && ! gh auth status --hostname github.com >/dev/null 2>&1; then
+    if [ -z "$ARCHIVE_DIR" ] && signed_out; then
       say "Signed out of GitHub, so no updates. Run the install command again to sign in."
-    elif [ -z "$ARCHIVE_DIR" ] && github_answers && ! can_read; then
+    elif [ -z "$ARCHIVE_DIR" ] && [ -n "$(gh_field user .login)" ] && ! can_read; then
       say "This GitHub account can't open $REPO yet, so no updates. Will try again in an hour."
     else
       say "Couldn't reach GitHub. Will try again in an hour."
