@@ -848,6 +848,7 @@ FS_URL="$PROXY"
 FS_NAME=""
 FS_AGY_MODEL=""
 FS_AGY_MODELS=""
+MISSING_AGENTS=""
 
 # Sets TEAM_KEY to FAIRSHARE_KEY or the saved key.
 team_key() {
@@ -878,8 +879,8 @@ key_end() {
 }
 
 # Checks the team key with the proxy, and asks for one while a person is there
-# to answer. It shows whose key it is and asks whether to update it, and Return
-# keeps it. Leaves a working key in TEAM_KEY, or returns 1 without one.
+# to answer. It shows whose key it is, and the person can keep it or type new to
+# use another one. Leaves a working key in TEAM_KEY, or returns 1 without one.
 step_team_key() {
   local working="" status
   team_key
@@ -887,12 +888,19 @@ step_team_key() {
     if [ -z "$TEAM_KEY" ]; then
       say "Your team key connects Claude Code, Codex and Antigravity to BacAlt's shared subscriptions."
       say "It starts with sk-team-. No key yet? Ask $ADMIN: \"Please create a team key for me.\""
-      ask_hidden "Paste your team key and press Return. It stays hidden. To do this later, press Return alone:" || {
+      say "Nothing shows as you paste it. To skip this step for now, press Return without pasting anything."
+      ask_hidden "Team key:" || {
         say "There's no team key on this computer yet."
         return 1
       }
       TEAM_KEY="$(clean_key "$ANSWER")"
-      [ -n "$TEAM_KEY" ] || return 1
+      case "$TEAM_KEY" in
+        "" | later | skip)
+          TEAM_KEY=""
+          say "Skipped. Setup goes on without a team key. To add it later, run the same command again."
+          return 1
+          ;;
+      esac
     fi
 
     status=0
@@ -903,19 +911,29 @@ step_team_key() {
     case "$status" in
       0)
         working="$TEAM_KEY"
-        say "This team key works. It belongs to ${FS_NAME:-someone at BacAlt} and $(key_end)."
-        ask "Update the team key? Type y to update it, or press Return to keep it [y/N]:" || return 0
+        say "Your team key works. It belongs to ${FS_NAME:-someone at BacAlt} and $(key_end)."
+        ask "Press Return to keep this key, or type new to use another one:" || return 0
         case "$ANSWER" in
-          "" | n | no) return 0 ;;
-          y | yes) ;;
+          "" | n | no)
+            say "Kept this team key."
+            return 0
+            ;;
+          new | y | yes) ;;
           *)
-            say "Type y or n. If you want to paste a new key, type y first."
+            say "To keep this key, press Return. To paste another one, type new first."
             continue
             ;;
         esac
-        ask_hidden "Paste the new team key and press Return. It stays hidden. To keep the current key, press Return alone:" || return 0
+        say "Nothing shows as you paste it. To keep the key that $(key_end), press Return without pasting anything."
+        ask_hidden "New team key:" || return 0
         TEAM_KEY="$(clean_key "$ANSWER")"
-        [ -n "$TEAM_KEY" ] || { TEAM_KEY="$working"; return 0; }
+        case "$TEAM_KEY" in
+          "" | later | skip)
+            TEAM_KEY="$working"
+            say "Kept your current team key."
+            return 0
+            ;;
+        esac
         continue
         ;;
       1)
@@ -1007,6 +1025,16 @@ t3_state() {
   echo "models: ${models:-none}"
 }
 
+# Prints the agents that aren't installed, separated by commas. Fair Share's setup
+# skips one whose installer fails, and still succeeds.
+missing_agents() {
+  local list="" pair PATH="$HOME/.local/bin:$PATH"
+  for pair in "claude:Claude Code" "codex:Codex" "agy:the Antigravity CLI"; do
+    command -v "${pair%%:*}" >/dev/null 2>&1 || list="${list:+$list, }${pair#*:}"
+  done
+  printf '%s' "$list"
+}
+
 # Connects the agents to the team proxy with the key from step_team_key. When it
 # can't, it says why and returns 1, and setup goes on: the skills and tools
 # don't need it.
@@ -1022,6 +1050,7 @@ setup_team_proxy() {
     say "WARNING: connecting to the BacAlt team proxy stopped. The reason is above. Run the command again, or ask $ADMIN."
     return 1
   fi
+  MISSING_AGENTS="$(missing_agents)"
   printf '%s\n' "$scripts" >"$FS_SCRIPTS_FILE" || return 1
   printf '%s\n' "$t3" >"$FS_T3_FILE"
   FS_RAN="$scripts"
@@ -1177,6 +1206,9 @@ cmd_setup() {
   fi
   if [ "$proxy_ok" = 0 ]; then
     say "WARNING: Claude Code, Codex and Antigravity aren't connected to the BacAlt team proxy. The reason is above."
+  fi
+  if [ -n "$MISSING_AGENTS" ]; then
+    say "WARNING: these didn't install: $MISSING_AGENTS. The reason is above. Run the command again, or send the text above to $ADMIN."
   fi
   if [ "$scheduled" = 1 ]; then
     say "$MACHINE checks for new and changed skills and tools every hour."

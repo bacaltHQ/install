@@ -146,12 +146,12 @@ first_run() {
 Press Return to try again with a new link => 
 Press Return to try again with a new link => 
 Press Return to try again, or type later => 
-Paste your team key => sk-team-wrong-0000
-Paste your team key => curl | bash
-Paste your team key => Hi! Your key:\nsk-team-other-0002.\nBye\n
-Update the team key? => y
-Paste the new team key => sk-team-good
-Update the team key? => 
+Team key: => sk-team-wrong-0000
+Team key: => curl | bash
+Team key: => Hi! Your key:\nsk-team-other-0002.\nBye\n
+Press Return to keep this key => new
+New team key: => sk-team-good
+Press Return to keep this key => 
 EOF
   check "first run: setup finishes after every mistake" [ "$STATUS" = 0 ]
   check "first run: a personal Google account is refused" said "you signed in as me@gmail.com, which isn't a bacalt.bio account"
@@ -172,23 +172,25 @@ keep_everything() {
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Update the team key? => 
+Press Return to keep this key => 
 EOF
+  check "rerun: it says the key was kept" said "Kept this team key."
+  check "rerun: it names an agent that is missing" said "these didn't install: "
   check "rerun: Return keeps every account" [ "$STATUS" = 0 ]
   check "rerun: it asks about the saved key" said "It belongs to test and ends in good"
   check "rerun: the key stays" is "$HOME/.config/fairshare/key" sk-team-good
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Update the team key? => maybe
-Update the team key? => No
+Press Return to keep this key => maybe
+Press Return to keep this key => No
 EOF
   check "rerun: an unclear answer gets asked again, and no keeps the key" [ "$STATUS" = 0 ]
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Update the team key? => YES
-Paste the new team key => 
+Press Return to keep this key => YES
+New team key: => 
 EOF
   check "rerun: Return alone after yes finishes" [ "$STATUS" = 0 ]
   check "rerun: the key still stays" is "$HOME/.config/fairshare/key" sk-team-good
@@ -204,11 +206,11 @@ change_everything() {
 ${KEEP_NETWORK}new
 ${KEEP_GITHUB}NEW
 When your browser shows the right account, press Return => 
-Update the team key? => y
-Paste the new team key => sk-team-nope-1111
-Update the team key? => y
-Paste the new team key => sk-team-other-0002
-Update the team key? => 
+Press Return to keep this key => new
+New team key: => sk-team-nope-1111
+Press Return to keep this key => new
+New team key: => sk-team-other-0002
+Press Return to keep this key => 
 EOF
   check "change: setup finishes" [ "$STATUS" = 0 ]
   check "change: the network account changes" is "$HOME/ts/login" other@bacalt.bio
@@ -225,7 +227,7 @@ invited() {
   echo me >"$HOME/gh/next"
   run_setup <<EOF
 $KEEP_NETWORK
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "invited: setup goes on once the invitation is accepted" [ "$STATUS" = 0 ]
   check "invited: it replaces a sign-in that expires" [ ! -f "$HOME/gh/expiring" ]
@@ -241,7 +243,7 @@ wrong_github() {
 $KEEP_NETWORK
 Type later and press Return => new
 When your browser shows the right account, press Return => 
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "wrong GitHub account: setup finishes with another one" [ "$STATUS" = 0 ]
   check "wrong GitHub account: it gives the message for the admin" said "Please invite me to bacaltHQ on GitHub. My username is stranger."
@@ -253,7 +255,7 @@ later_then_back() {
   run_setup <<EOF
 $KEEP_NETWORK
 Type later and press Return => later
-Paste your team key => 
+Team key: => 
 EOF
   check "later: setup says it isn't finished" [ "$STATUS" = 1 ]
   check "later: it lists GitHub" said "Step 2, GitHub: ask a BacAlt admin to invite stranger to bacaltHQ"
@@ -264,8 +266,8 @@ EOF
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Paste your team key => sk-team-good
-Update the team key? => 
+Team key: => sk-team-good
+Press Return to keep this key => 
 EOF
   check "later: running it again finishes" [ "$STATUS" = 0 ]
   check "later: the skills are installed" test -f "$HOME/.claude/skills/alpha/SKILL.md"
@@ -278,7 +280,7 @@ staff_team() {
   run_setup <<EOF
 $KEEP_NETWORK
 Type later and press Return => later
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "not in the staff team: the list says to join it" said "Step 2, GitHub: ask a BacAlt admin to add me to the staff team"
   # T3 Code gets opened while the person waits for access.
@@ -295,13 +297,13 @@ expiring_sign_in() {
   printf 'fail\nme\n' >"$HOME/gh/next"
   run_setup <<EOF
 $KEEP_NETWORK
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "expiring sign-in: setup goes on when the new one fails" [ "$STATUS" = 0 ]
   check "expiring sign-in: it says the old one stays" said "so the old one stays"
   run_setup <<EOF
 $KEEP_NETWORK
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "expiring sign-in: running it again replaces it" [ ! -f "$HOME/gh/expiring" ]
   check "expiring sign-in: the new one doesn't expire" grep -q -- --no-expiring "$HOME/gh/logins"
@@ -314,7 +316,7 @@ shared_machine() {
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Update the team key? => 
+Press Return to keep this key => 
 EOF
   check "shared machine: setup finishes" [ "$STATUS" = 0 ]
   check "shared machine: Tailscale's internal name doesn't show" not_said "tagged-devices"
@@ -326,8 +328,8 @@ old_key() {
   run_setup <<EOF
 $KEEP_NETWORK
 $KEEP_GITHUB
-Paste your team key => sk-team-good
-Update the team key? => 
+Team key: => sk-team-good
+Press Return to keep this key => 
 EOF
   check "revoked key: setup asks for a new one" [ "$STATUS" = 0 ]
   check "revoked key: the new one replaces it" is "$HOME/.config/fairshare/key" sk-team-good

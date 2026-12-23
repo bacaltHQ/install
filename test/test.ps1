@@ -406,7 +406,7 @@ try {
 
   Write-Host '== the GitHub sign-in flags'
   # Runs the sign-in functions on their own, with a stand-in for gh and for
-  # Start-Process, so no browser opens.
+  # opening pages, so no browser opens.
   $signIn = foreach ($name in 'Open-Page', 'Invoke-SignIn') {
     $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true).Extent.Text
   }
@@ -414,14 +414,28 @@ try {
     $State = @{ Output = '' }
     $Logins = New-Object System.Collections.ArrayList
     function Invoke-Native([string]$Exe, [string[]]$ArgList) { $State.Output = $Flags; $true }
-    function Start-Process { param($FilePath, $ArgumentList, $RedirectStandardInput, [switch]$NoNewWindow, [switch]$Wait, [switch]$PassThru)
-      if ($ArgumentList) { [void]$Logins.Add($ArgumentList -join ' '); [pscustomobject]@{ ExitCode = 0 } }
-    }
+    function Start-Process { }
+    function Invoke-OnConsole([string]$File, [string]$Arguments) { [void]$Logins.Add($Arguments); 0 }
 '@ + "`n" + ($signIn -join "`n") + "`n" + '$null = Invoke-SignIn gh 6> $null; $Logins'
   $logins = & ([scriptblock]::Create("`$Flags = '--clipboard --no-expiring'`n" + $signInTest))
   Check 'a new gh copies the code and gets a sign-in that lasts' { "$logins" -match '--clipboard --no-expiring$' }
   $logins = & ([scriptblock]::Create("`$Flags = ''`n" + $signInTest))
   Check "an older gh gets no flags it doesn't know" { "$logins" -eq 'auth login --hostname github.com --git-protocol https --web' }
+
+  Write-Host '== pasting the team key'
+  $keyFunctions = foreach ($name in 'Add-Key', 'Get-CleanKey') {
+    $parsed.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }.GetNewClosure(), $true).Extent.Text
+  }
+  $addKey = [scriptblock]::Create("param(`$Text, `$Key)`nfunction Get-ClipboardText { `"Your key: sk-team-clip-1.``r``nBye`" }`n" + ($keyFunctions -join "`n") + "`nAdd-Key `$Text `$Key")
+  # ConsoleKeyInfo takes the character, the key, then Shift, Alt and Ctrl.
+  function New-Key($Char, $Key, [bool]$Shift, [bool]$Ctrl) { New-Object ConsoleKeyInfo ([char]$Char), ([ConsoleKey]$Key), $Shift, $false, $Ctrl }
+  Check 'Ctrl and V pastes the key from the clipboard' { (& $addKey '' (New-Key 22 'V' $false $true)) -ceq 'sk-team-clip-1' }
+  Check 'Shift and Insert pastes it too' { (& $addKey '' (New-Key 0 'Insert' $true $false)) -ceq 'sk-team-clip-1' }
+  Check 'a typed or right-clicked character is added' { (& $addKey 'sk' (New-Key '-' 'OemMinus' $false $false)) -ceq 'sk-' }
+  Check 'a small v is only a letter' { (& $addKey 'a' (New-Key 'v' 'V' $false $false)) -ceq 'av' }
+  Check 'Backspace removes a character' { (& $addKey 'ab' (New-Key 8 'Backspace' $false $false)) -ceq 'a' }
+  Check 'Backspace on nothing is fine' { (& $addKey '' (New-Key 8 'Backspace' $false $false)) -ceq '' }
+  Check 'an arrow key adds nothing' { (& $addKey 'ab' (New-Key 0 'LeftArrow' $false $false)) -ceq 'ab' }
 
   Write-Host '== an hourly update that gets no answer from GitHub'
   $ghDir = Join-Path $Tmp 'ghbin'

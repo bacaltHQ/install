@@ -52,15 +52,16 @@ Paste the Mac command into a terminal. It installs Tailscale if it's missing, an
 
 **GitHub.** Your browser opens a page that asks for a code. The code is already copied, so paste it, click Continue, then Authorize GitHub CLI. If your account doesn't have access yet, the window shows a message to send to the admin. It checks every 15 seconds and goes on by itself once you have access. To do the other steps first, type `later`.
 
-**The team key.** Paste it and press Return. It stays hidden as you paste. The command then says whose key it is, so you can tell if you pasted someone else's, and asks if you want to update it. Press Return to keep it. If the key is wrong, it asks again.
+**The team key.** Paste it and press Return. On Windows, paste with Ctrl and V or right-click in the window, and the key shows as `****`. On a Mac or Linux, nothing shows as you paste. To skip this step, press Return without pasting anything. Setup goes on without a key, and you can add it later by running the same command again.
+
+The command then says whose key it is, so you can tell if you pasted someone else's. Press Return to keep it, or type `new` to use another one. If a key is already saved on the computer, setup starts with that question. If the key is wrong, it asks again.
 
 ## Fix a wrong account or team key
 
 Paste the same command again. At each step it shows the account or key you're using:
 
 - To keep it, press Return.
-- To use another Google or GitHub account, type `new` and press Return.
-- To use another team key, type `y` when it asks "Update the team key?", then paste the new key.
+- To use another account or team key, type `new` and press Return. For the team key, then paste the new one.
 
 ## Or let T3 Code do it
 
